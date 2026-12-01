@@ -8,11 +8,11 @@ import {
   FilesetResolver
 } from '@mediapipe/tasks-vision'
 import HandRenderer from './HandRenderer'
+import { getBackendUrl } from './config'
 import { Copy, Send, Sparkles, MessageCircle, Mic, MicOff, Plus, LogIn, ShieldCheck, Smile, Users, Video, VideoOff } from 'lucide-react'
 
-// Socket.IO signaling server URL from environment variable
-// Using import.meta.env per Vite conventions (process may not be defined in browser)
-const SERVER = import.meta.env.VITE_SOCKET_IO_URL || 'http://localhost:3001'
+// Socket.IO signaling server URL resolved safely for local dev vs production
+const SERVER = getBackendUrl()
 
 // Mapping of expression names to emoji characters for reaction display
 const reactions = {
@@ -244,12 +244,31 @@ export default function App() {
     roomRef.current = clean
     setRoomCode(clean)
     setScreen('room')
-    setStatus('Connecting to room…')
+    setConnectionState('connecting')
+    setStatus('Connecting to backend…')
 
-    const socket = io(SERVER, { transports: ['websocket', 'polling'] })
+    // Clean up any prior socket before creating a new connection
+    if (socketRef.current) {
+      socketRef.current.removeAllListeners()
+      socketRef.current.io?.removeAllListeners?.()
+      socketRef.current.disconnect()
+      socketRef.current = null
+    }
+
+    const socket = io(SERVER, {
+      path: '/socket.io',
+      transports: ['polling', 'websocket'],
+      reconnection: true,
+      reconnectionAttempts: 10,
+      reconnectionDelay: 2000,
+      reconnectionDelayMax: 10000,
+      timeout: 20000
+    })
     socketRef.current = socket
 
     socket.on('connect', async () => {
+      setConnectionState('joining')
+      setStatus('Socket connected — joining room…')
       socket.emit('join-room', { room: clean, name })
       sendAvatarState()
       // Start LiveKit connection for real-time audio/video
@@ -265,21 +284,34 @@ export default function App() {
       }
     })
 
-    // --- Socket.IO connection lifecycle ===
-    socket.on('disconnect', () => {
-      setConnectionState('disconnected')
+    // --- Socket.IO connection lifecycle ---
+    socket.on('connect_error', (err) => {
+      setConnectionState('error')
+      setStatus(`Backend unavailable (${err?.message || 'connection failed'}) — retrying…`)
     })
 
-    socket.on('reconnect_attempt', () => {
+    socket.on('disconnect', (reason) => {
+      if (reason === 'io client disconnect') {
+        setConnectionState('disconnected')
+        return
+      }
       setConnectionState('reconnecting')
+      setStatus('Disconnected — reconnecting to backend…')
     })
 
-    socket.on('reconnect', (attemptNumber) => {
-      setConnectionState('connected')
+    socket.io.on('reconnect_attempt', (attempt) => {
+      setConnectionState('reconnecting')
+      setStatus(`Reconnecting to backend (attempt ${attempt})…`)
     })
 
-    socket.on('reconnect_failed', () => {
-      setConnectionState('disconnected')
+    socket.io.on('reconnect', () => {
+      setConnectionState('joining')
+      setStatus('Reconnected — rejoining room…')
+    })
+
+    socket.io.on('reconnect_failed', () => {
+      setConnectionState('failed')
+      setStatus('Connection failed — backend unavailable')
     })
 
     // --- Room users ---
@@ -287,6 +319,8 @@ export default function App() {
       const unique = Array.from(new Map((users || []).map(u => [u.id, u])).values())
       participantsRef.current = unique
       setParticipants(unique)
+      setConnectionState('connected')
+      setStatus(isConnected ? 'LiveKit connected' : 'Joined room')
     })
 
     // --- User joined ---
@@ -360,7 +394,13 @@ export default function App() {
   // === LEAVE ROOM ===
 
   function leaveRoom() {
-    socketRef.current?.disconnect()
+    if (socketRef.current) {
+      socketRef.current.removeAllListeners()
+      socketRef.current.io?.removeAllListeners?.()
+      socketRef.current.disconnect()
+      socketRef.current = null
+    }
+    setConnectionState('disconnected')
     stopCamera()
     landmarkerRef.current?.close()
     handLandmarkerRef.current?.close()
@@ -1358,15 +1398,26 @@ export default function App() {
               )
             })}
           </div>
-          {/* Error state for chat when disconnected */}
-          {connectionState === 'disconnected' && !isConnected && (
-            <div className="chat-error-state">
-              <span>Disconnected from room{(isConnected ? '' : ' — reconnecting...')}!</span>
+          {/* Connection status banners */}
+          {(connectionState === 'connecting' || connectionState === 'joining') && (
+            <div className="reconnecting-banner">
+              <span>{connectionState === 'joining' ? 'Joining room…' : 'Connecting to backend…'}</span>
             </div>
           )}
-          {connectionState === 'reconnecting' && !isConnected && (
+          {connectionState === 'reconnecting' && (
             <div className="reconnecting-banner">
-              <span>Reconnecting to room...</span>
+              <span>Reconnecting to backend…</span>
+            </div>
+          )}
+          {(connectionState === 'error' || connectionState === 'failed') && (
+            <div className="chat-error-state" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span>{connectionState === 'failed' ? 'Connection failed — backend unavailable.' : 'Backend waking up or unavailable…'}</span>
+              <button type="button" className="secondary" style={{ padding: '4px 10px', fontSize: 11 }} onClick={() => enterRoom(roomCode)}>Retry</button>
+            </div>
+          )}
+          {connectionState === 'connected' && liveKitError && (
+            <div className="chat-error-state">
+              <span>Media: {liveKitError}</span>
             </div>
           )}
           {chatForm()}

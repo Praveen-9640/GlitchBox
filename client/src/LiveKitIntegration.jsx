@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
+import { getTokenEndpoint, getLiveKitUrl } from './config'
 
 let livekitClientPromise = null
 let livekitClientImported = false
@@ -48,7 +49,11 @@ export function useLiveKit(roomCode, name, socketRef) {
     const targetRoom = overrideRoomCode ?? roomCodeRef.current
     const targetName = nameRef.current || 'Guest'
     const targetIdentity = overrideIdentity || targetName
-    const endpoint = `/api/livekit/token?room=${encodeURIComponent(targetRoom)}&participantIdentity=${encodeURIComponent(targetIdentity)}&participantName=${encodeURIComponent(targetName)}`
+    const endpoint = getTokenEndpoint(new URLSearchParams({
+      room: targetRoom,
+      participantIdentity: targetIdentity,
+      participantName: targetName
+    }))
     try {
       setTokenLoading(true)
       const response = await fetch(endpoint)
@@ -283,8 +288,7 @@ export function useLiveKit(roomCode, name, socketRef) {
       })
 
       // Connect to LiveKit server
-      // Get LiveKit URL from environment or use default
-      const livekitUrl = import.meta.env.VITE_LIVEKIT_URL || 'wss://localhost:7880'
+      const livekitUrl = getLiveKitUrl()
 
       try {
         await room.connect(livekitUrl, token, {
