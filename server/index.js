@@ -1,0 +1,104 @@
+import 'dotenv/config'
+import express from 'express'
+import cors from 'cors'
+import { createServer } from 'node:http'
+import { Server } from 'socket.io'
+import { sanitizeAvatarState, sanitizeReaction, createLimiter } from './validate.js'
+import { generateLiveKitToken } from './livekit.js'
+
+const app = express()
+app.use(cors({ origin: '*' }))
+app.get('/health', (_, res) => res.json({ ok: true, service: 'faceplay-signaling' }))
+app.get('/api/livekit/token', async (req, res) => {
+  try {
+    const { room, participantIdentity, participantName } = req.query
+    if (!room || !participantIdentity) {
+      return res.status(400).json({ error: 'room and participantIdentity are required' })
+    }
+    const result = await generateLiveKitToken(room, participantIdentity, participantName)
+    res.json(result)
+  } catch (err) {
+    console.error('LiveKit token generation error:', err)
+    res.status(500).json({ error: 'Failed to generate LiveKit token' })
+  }
+})
+const httpServer = createServer(app)
+const io = new Server(httpServer, { cors: { origin: '*' } })
+const rooms = new Map()
+
+io.on('connection', socket => {
+  socket.on('join-room', ({ room, name }) => {
+    if (!room) return
+    socket.data.name = (name || 'Guest').slice(0, 24)
+    socket.data.room = room
+    socket.data.limitAvatar = createLimiter(50)
+    socket.data.limitReaction = createLimiter(300)
+    socket.join(room)
+    // Register participant BEFORE emitting participant list
+    if (!rooms.has(room)) rooms.set(room, new Map())
+    rooms.get(room).set(socket.id, socket.data.name)
+    // Send complete participant list including the new participant to the joiner
+    const users = [...rooms.get(room).entries()].map(([id, n]) => ({ id, name: n }))
+    socket.emit('room-users', users)
+    // Notify all existing participants in the room about the new user
+    socket.to(room).emit('user-joined', { id: socket.id, name: socket.data.name })
+    // Also update the room-users list for all participants in the room
+    // by re-emitting the current list to everyone
+    const currentUsers = [...rooms.get(room).entries()].map(([id, n]) => ({ id, name: n }))
+    socket.to(room).emit('room-users', currentUsers)
+  })
+  socket.on('chat-message', msg => {
+    if (msg?.room && msg.room === socket.data.room && msg.text) socket.to(msg.room).emit('chat-message', { name: socket.data.name || msg.name, text: String(msg.text).slice(0, 1000) })
+  })
+  socket.on('reaction', data => {
+    // must be a member of the room, whitelisted payload, rate limited
+    if (!data || data.room !== socket.data.room || !socket.data.limitReaction?.()) return
+    const clean = sanitizeReaction(data)
+    if (clean) socket.to(data.room).emit('reaction', { name: socket.data.name, ...clean })
+  })
+  socket.on('avatar-state', data => {
+    if (!data || data.room !== socket.data.room || !socket.data.limitAvatar?.()) return
+    const clean = sanitizeAvatarState(data)
+    if (clean) socket.to(data.room).emit('avatar-state', { id: socket.id, ...clean })
+  })
+  socket.on('game-start', data => {
+    if (!data || data.room !== socket.data.room || !socket.data.limitAvatar?.()) return
+    const { type, name } = data
+    if (!['mirror', 'battle', 'guess', 'race'].includes(type)) return
+    if (!rooms.has(data.room)) rooms.get(data.room).set(socket.id, { name, type, scores: {} })
+    const room = rooms.get(data.room)
+    room.set(socket.id, { name, type, scores: {} })
+    socket.to(data.room).emit('game-update', { type, round: 1, scores: {} })
+  })
+  socket.on('game-quit', data => {
+    if (!data || data.room !== socket.data.room) return
+    if (rooms.has(data.room)) {
+      rooms.get(data.room).delete(socket.id)
+      if (rooms.get(data.room).size === 0) rooms.delete(data.room)
+    }
+    socket.to(data.room).emit('game-end')
+  })
+  socket.on('game-update', data => {
+    if (!data || data.room !== socket.data.room) return
+    if (!rooms.has(data.room)) return
+    const room = rooms.get(data.room)
+    const player = room.get(socket.id)
+    if (player) {
+      player.scores = data.scores || player.scores
+      socket.to(data.room).emit('game-update', { type: player.type, round: data.round || 1, scores: player.scores })
+    }
+  })
+  socket.on('disconnect', () => {
+    const room = socket.data.room
+    if (room && rooms.has(room)) {
+      const name = rooms.get(room).get(socket.id)
+      rooms.get(room).delete(socket.id)
+      // Notify remaining participants with the user's name
+      if (rooms.get(room).size > 0) {
+        socket.to(room).emit('user-left', { id: socket.id, name })
+      }
+      if (rooms.get(room).size === 0) rooms.delete(room)
+    }
+  })
+})
+httpServer.listen(3001, () => console.log('FacePlay signaling server running on http://localhost:3001'))

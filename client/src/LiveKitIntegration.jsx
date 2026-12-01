@@ -1,0 +1,512 @@
+import { useState, useRef, useEffect, useCallback } from 'react'
+
+let livekitClientPromise = null
+let livekitClientImported = false
+
+async function getLiveKitClient() {
+  if (livekitClientImported) {
+    return livekitClientPromise
+  }
+  livekitClientImported = true
+  try {
+    livekitClientPromise = import('livekit-client')
+    return await livekitClientPromise
+  } catch (error) {
+    console.error('Failed to import livekit-client:', error)
+    livekitClientPromise = null
+    return null
+  }
+}
+
+export function useLiveKit(roomCode, name, socketRef) {
+  const [localStream, setLocalStream] = useState(null)
+  const [remoteStreams, setRemoteStreams] = useState([])
+  const [liveKitError, setLiveKitError] = useState(null)
+  const [isConnected, setIsConnected] = useState(false)
+  const [tokenLoading, setTokenLoading] = useState(false)
+  const [demoMode, setDemoMode] = useState(false)
+
+  const roomRef = useRef(null)
+  const localVideoRef = useRef(null)
+  const remoteTracksRef = useRef(new Map()) // trackSid -> { track, participantIdentity, kind }
+  const localTracksRef = useRef(new Map()) // trackKind -> { track, publication }
+  const isMountedRef = useRef(true)
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
+
+  const roomCodeRef = useRef(roomCode)
+  const nameRef = useRef(name)
+  roomCodeRef.current = roomCode
+  nameRef.current = name
+
+  async function generateToken(overrideRoomCode, overrideIdentity) {
+    const targetRoom = overrideRoomCode ?? roomCodeRef.current
+    const targetName = nameRef.current || 'Guest'
+    const targetIdentity = overrideIdentity || targetName
+    const endpoint = `/api/livekit/token?room=${encodeURIComponent(targetRoom)}&participantIdentity=${encodeURIComponent(targetIdentity)}&participantName=${encodeURIComponent(targetName)}`
+    try {
+      setTokenLoading(true)
+      const response = await fetch(endpoint)
+      const contentType = response.headers.get('content-type') || ''
+      const rawBody = await response.text()
+
+      if (!response.ok) {
+        throw new Error(`LiveKit token request to ${endpoint} failed with HTTP ${response.status} (${contentType || 'no content-type'})`)
+      }
+
+      if (!contentType.toLowerCase().includes('application/json')) {
+        throw new Error(`Expected JSON from ${endpoint} (HTTP ${response.status}), received ${contentType || 'unknown'}`)
+      }
+
+      let data
+      try {
+        data = JSON.parse(rawBody)
+      } catch (parseErr) {
+        throw new Error(`Invalid JSON from ${endpoint} (HTTP ${response.status}): ${parseErr.message}`)
+      }
+
+      if (!data.token) {
+        if (isMountedRef.current && data.message) {
+          setLiveKitError(data.message)
+        }
+        return null
+      }
+
+      return data.token
+    } catch (error) {
+      console.error('LiveKit token error:', error)
+      if (isMountedRef.current) {
+        setLiveKitError(error.message || `LiveKit token request to ${endpoint} failed`)
+      }
+      return null
+    } finally {
+      if (isMountedRef.current) {
+        setTokenLoading(false)
+      }
+    }
+  }
+
+  function cleanupRoom() {
+    // Stop all local tracks first
+    localTracksRef.current.forEach((entry) => {
+      entry.track?.stop()
+    })
+    localTracksRef.current.clear()
+
+    if (roomRef.current) {
+      // Remove event listeners
+      roomRef.current.off('trackSubscribed')
+      roomRef.current.off('trackUnsubscribed')
+      roomRef.current.off('participantConnected')
+      roomRef.current.off('participantDisconnected')
+      roomRef.current.off('disconnected')
+      roomRef.current.off('connectionStateChanged')
+      roomRef.current.off('localTrackPublished')
+      roomRef.current.off('localTrackUnpublished')
+
+      // Disconnect and cleanup
+      roomRef.current.disconnect().catch(console.warn)
+      roomRef.current = null
+    }
+    remoteTracksRef.current.clear()
+    if (isMountedRef.current) {
+      setRemoteStreams([])
+      setIsConnected(false)
+    }
+  }
+
+  function stopLocalStream() {
+    localStream?.getTracks().forEach(track => track.stop())
+    if (isMountedRef.current) {
+      setLocalStream(null)
+    }
+  }
+
+  async function startLiveKit(options = {}) {
+    const overrideRoomCode = typeof options === 'string' ? options : options?.roomCode
+    const overrideIdentity = typeof options === 'object' ? options?.participantIdentity : undefined
+    const existingStream = typeof options === 'object' ? options?.stream : undefined
+    const publishRawVideo = typeof options === 'object' && options?.publishRawVideo !== undefined
+      ? Boolean(options.publishRawVideo)
+      : true
+
+    try {
+      setLiveKitError(null)
+      setIsConnected(false)
+      setDemoMode(false)
+
+      // Reuse existing stream if provided; otherwise request audio (and video if available)
+      let stream = existingStream || null
+      if (!stream) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: true
+          })
+        } catch (mediaErr) {
+          // Fall back to audio-only if camera isn't available yet
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+          } catch {
+            stream = null
+          }
+        }
+      }
+
+      if (!isMountedRef.current) {
+        if (!existingStream && stream) {
+          stream.getTracks().forEach(track => track.stop())
+        }
+        return
+      }
+
+      if (stream) {
+        setLocalStream(stream)
+      }
+
+      // Generate token
+      const token = await generateToken(overrideRoomCode, overrideIdentity)
+
+      if (!token) {
+        // No token - demo mode
+        if (isMountedRef.current) {
+          setDemoMode(true)
+          setLiveKitError(prev => prev || 'LiveKit token unavailable - running in demo mode')
+        }
+        return
+      }
+
+      // Import LiveKit client
+      const LiveKit = await getLiveKitClient()
+      if (!LiveKit) {
+        if (isMountedRef.current) {
+          setDemoMode(true)
+          setLiveKitError('LiveKit client not available - running in demo mode')
+        }
+        return
+      }
+
+      const { Room, RoomEvent, Track, TrackPublication } = LiveKit
+
+      // Create room instance
+      const room = new Room({
+        adaptiveStream: true,
+        dynacast: true,
+      })
+      roomRef.current = room
+
+      // Set up event handlers BEFORE connecting
+      room.on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
+        console.log('Track subscribed:', track.kind, 'from', participant.identity)
+        const trackSid = publication.trackSid
+        remoteTracksRef.current.set(trackSid, {
+          track,
+          participantIdentity: participant.identity,
+          kind: track.kind
+        })
+        updateRemoteStreams()
+      })
+
+      room.on(RoomEvent.TrackUnsubscribed, (track, publication, participant) => {
+        console.log('Track unsubscribed:', track.kind, 'from', participant.identity)
+        const trackSid = publication.trackSid
+        remoteTracksRef.current.delete(trackSid)
+        updateRemoteStreams()
+      })
+
+      room.on(RoomEvent.ParticipantConnected, (participant) => {
+        console.log('Participant connected:', participant.identity)
+        participant.trackPublications.forEach((publication) => {
+          if (publication.track) {
+            remoteTracksRef.current.set(publication.trackSid, {
+              track: publication.track,
+              participantIdentity: participant.identity,
+              kind: publication.track.kind
+            })
+            updateRemoteStreams()
+          } else if (typeof publication.setSubscribed === 'function' && !publication.isSubscribed) {
+            publication.setSubscribed(true)
+          }
+        })
+      })
+
+      room.on(RoomEvent.ParticipantDisconnected, (participant) => {
+        console.log('Participant disconnected:', participant.identity)
+        // Clean up tracks from this participant
+        remoteTracksRef.current.forEach((value, key) => {
+          if (value.participantIdentity === participant.identity) {
+            remoteTracksRef.current.delete(key)
+          }
+        })
+        updateRemoteStreams()
+      })
+
+      room.on(RoomEvent.Disconnected, (reason) => {
+        console.log('Room disconnected:', reason)
+        if (isMountedRef.current) {
+          setIsConnected(false)
+          setRemoteStreams([])
+          if (reason) {
+            setLiveKitError(`Disconnected: ${reason}`)
+          }
+        }
+        roomRef.current = null
+        remoteTracksRef.current.clear()
+      })
+
+      room.on(RoomEvent.ConnectionStateChanged, (state) => {
+        console.log('Connection state changed:', state)
+        if (state === LiveKit.ConnectionState.Connected) {
+          if (isMountedRef.current) {
+            setIsConnected(true)
+            setLiveKitError(null)
+            setDemoMode(false)
+          }
+        } else if (state === LiveKit.ConnectionState.Disconnected) {
+          if (isMountedRef.current) {
+            setIsConnected(false)
+          }
+        }
+      })
+
+      room.on(RoomEvent.LocalTrackPublished, (publication, participant) => {
+        console.log('Local track published:', publication.trackSid, publication.kind)
+      })
+
+      room.on(RoomEvent.LocalTrackUnpublished, (publication, participant) => {
+        console.log('Local track unpublished:', publication.trackSid)
+      })
+
+      // Connect to LiveKit server
+      // Get LiveKit URL from environment or use default
+      const livekitUrl = import.meta.env.VITE_LIVEKIT_URL || 'wss://localhost:7880'
+
+      try {
+        await room.connect(livekitUrl, token, {
+          autoSubscribe: true,
+        })
+      } catch (connectError) {
+        console.error('Room connect failed:', connectError)
+        if (isMountedRef.current) {
+          setDemoMode(true)
+          setLiveKitError(`Connection failed: ${connectError.message} - running in demo mode`)
+          setIsConnected(false)
+        }
+        cleanupRoom()
+        return
+      }
+
+      // Publish local tracks if stream is available
+      try {
+        if (stream) {
+          const videoTrack = publishRawVideo ? stream.getVideoTracks()[0] : null
+          if (videoTrack) {
+            const videoPublication = await room.localParticipant.publishTrack(videoTrack, {
+              name: 'camera',
+              source: Track.Source.Camera,
+            })
+            localTracksRef.current.set('camera', { track: videoTrack, publication: videoPublication })
+          }
+
+          const audioTrack = stream.getAudioTracks()[0]
+          if (audioTrack) {
+            const audioPublication = await room.localParticipant.publishTrack(audioTrack, {
+              name: 'microphone',
+              source: Track.Source.Microphone,
+            })
+            localTracksRef.current.set('microphone', { track: audioTrack, publication: audioPublication })
+          }
+        }
+
+        // Collect any already-subscribed tracks and ensure subscription on existing remote participants
+        room.remoteParticipants.forEach((participant) => {
+          participant.trackPublications.forEach((publication) => {
+            if (publication.track) {
+              remoteTracksRef.current.set(publication.trackSid, {
+                track: publication.track,
+                participantIdentity: participant.identity,
+                kind: publication.track.kind
+              })
+            } else if (typeof publication.setSubscribed === 'function' && !publication.isSubscribed) {
+              publication.setSubscribed(true)
+            }
+          })
+        })
+        updateRemoteStreams()
+
+      } catch (publishError) {
+        console.error('Failed to publish local tracks:', publishError)
+        if (isMountedRef.current) {
+          setLiveKitError(`Failed to publish tracks: ${publishError.message}`)
+        }
+        // Don't disconnect - we're still connected to the room
+      }
+
+    } catch (error) {
+      console.error('LiveKit error:', error)
+      if (isMountedRef.current) {
+        setDemoMode(true)
+        setLiveKitError(`Unable to start LiveKit: ${error.message} - running in demo mode`)
+        setIsConnected(false)
+      }
+      cleanupRoom()
+    }
+  }
+
+  function updateRemoteStreams() {
+    if (!isMountedRef.current) return
+    const streams = []
+    remoteTracksRef.current.forEach((value) => {
+      // Create a MediaStream from the track
+      const mediaStream = new MediaStream()
+      mediaStream.addTrack(value.track.mediaStreamTrack)
+      streams.push({
+        id: value.track.sid,
+        stream: mediaStream,
+        participantIdentity: value.participantIdentity,
+        kind: value.kind
+      })
+    })
+    setRemoteStreams(streams)
+  }
+
+  function stopLiveKit() {
+    cleanupRoom()
+    stopLocalStream()
+    if (isMountedRef.current) {
+      setDemoMode(false)
+    }
+  }
+
+  // Toggle microphone
+  const toggleMicrophone = useCallback(async () => {
+    if (!roomRef.current || !isConnected) return
+
+    try {
+      const entry = localTracksRef.current.get('microphone')
+      if (entry && entry.track) {
+        await entry.track.setEnabled(!entry.track.enabled)
+      } else {
+        // No microphone track published yet - create and publish one
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+        const audioTrack = stream.getAudioTracks()[0]
+        if (audioTrack) {
+          const audioPublication = await roomRef.current.localParticipant.publishTrack(audioTrack, {
+            name: 'microphone',
+            source: Track.Source.Microphone,
+          })
+          localTracksRef.current.set('microphone', { track: audioTrack, publication: audioPublication })
+        } else {
+          stream.getTracks().forEach(t => t.stop())
+        }
+      }
+    } catch (error) {
+      console.error('Failed to toggle microphone:', error)
+    }
+  }, [isConnected])
+
+  // Toggle camera
+  const toggleCamera = useCallback(async () => {
+    if (!roomRef.current || !isConnected) return
+
+    try {
+      const entry = localTracksRef.current.get('camera')
+      if (entry && entry.track) {
+        await entry.track.setEnabled(!entry.track.enabled)
+      } else {
+        // No camera track published yet - create and publish one
+        const stream = await navigator.mediaDevices.getUserMedia({ video: true })
+        const videoTrack = stream.getVideoTracks()[0]
+        if (videoTrack) {
+          const videoPublication = await roomRef.current.localParticipant.publishTrack(videoTrack, {
+            name: 'camera',
+            source: Track.Source.Camera,
+          })
+          localTracksRef.current.set('camera', { track: videoTrack, publication: videoPublication })
+        } else {
+          stream.getTracks().forEach(t => t.stop())
+        }
+      }
+    } catch (error) {
+      console.error('Failed to toggle camera:', error)
+    }
+  }, [isConnected])
+
+  const syncCameraStream = useCallback(async (mediaStream, enabled) => {
+    const room = roomRef.current
+    if (!room) return
+    try {
+      const LiveKit = await getLiveKitClient()
+      const existing = localTracksRef.current.get('camera')
+      if (enabled && mediaStream) {
+        const videoTrack = mediaStream.getVideoTracks()[0]
+        if (!videoTrack) return
+        if (existing?.track === videoTrack) {
+          videoTrack.enabled = true
+          if (existing.publication?.isMuted && typeof existing.publication.unmute === 'function') {
+            await existing.publication.unmute().catch(() => {})
+          }
+          return
+        }
+        if (existing?.track) {
+          await room.localParticipant.unpublishTrack(existing.track).catch(() => {})
+          localTracksRef.current.delete('camera')
+        }
+        const videoPublication = await room.localParticipant.publishTrack(videoTrack, {
+          name: 'camera',
+          source: LiveKit?.Track?.Source?.Camera,
+        })
+        localTracksRef.current.set('camera', { track: videoTrack, publication: videoPublication })
+      } else if (!enabled && existing?.track) {
+        await room.localParticipant.unpublishTrack(existing.track).catch(() => {})
+        localTracksRef.current.delete('camera')
+      }
+    } catch (error) {
+      console.error('Failed to sync camera track with LiveKit:', error)
+    }
+  }, [])
+
+  const syncMicEnabled = useCallback(async (enabled) => {
+    const existing = localTracksRef.current.get('microphone')
+    if (!existing) return
+    if (existing.track) {
+      existing.track.enabled = enabled
+    }
+    if (existing.publication) {
+      if (enabled && typeof existing.publication.unmute === 'function') {
+        await existing.publication.unmute().catch(() => {})
+      } else if (!enabled && typeof existing.publication.mute === 'function') {
+        await existing.publication.mute().catch(() => {})
+      }
+    }
+  }, [])
+
+  // Cleanup on unmount
+  useEffect(() => {
+    return () => {
+      isMountedRef.current = false
+      cleanupRoom()
+      stopLocalStream()
+    }
+  }, [])
+
+  return {
+    localStream,
+    remoteStreams,
+    liveKitError,
+    isConnected,
+    tokenLoading,
+    demoMode,
+    startLiveKit,
+    stopLiveKit,
+    toggleMicrophone,
+    toggleCamera,
+    syncCameraStream,
+    syncMicEnabled,
+  }
+}

@@ -1,0 +1,180 @@
+LIVEKIT ENVIRONMENT VERIFICATION REPORT
+========================================
+
+## Step 1 — Inspect Current Implementation
+
+### Files Reviewed:
+
+**client/src/LiveKitIntegration.jsx** (lines 21-302):
+- ✅ Dynamic import('livekit-client') with try/catch fallback (lines 6-18)
+- ✅ `useLiveKit` hook with roomCode, name, socketRef parameters
+- ✅ `localTracksRef` Map for track ownership/toggling/cleanup (line 32)
+- ✅ `remoteTracksRef` Map for remote track tracking (line 31)
+- ✅ `cleanupRoom()` stops all local tracks before disconnect (lines 65-92)
+- ✅ `stopLiveKit()` calls cleanupRoom() + stopLocalStream() (lines 321-327)
+- ✅ `toggleMicrophone`/`toggleCamera` use `localTracksRef` + setEnabled (lines 330-381)
+- ✅ `ConnectionStateChanged` → `isConnected` only on Connected (lines 210-223)
+- ✅ `VITE_LIVEKIT_URL` used with fallback to `wss://localhost:7880` (line 235)
+- ✅ Event listeners registered before room.connect() (lines 152-231)
+- ✅ All 7 events properly off'd in cleanupRoom(): trackSubscribed, trackUnsubscribed, participantConnected, participantDisconnected, disconnected, connectionStateChanged, localTrackPublished, localTrackUnpublished
+- ✅ Demo mode fallback when token unavailable (lines 123-130, 134-140)
+- ✅ Local track publishing after connection (lines 253-274)
+
+**client/src/App.jsx** (all 10 audit fixes verified):
+- ✅ RemoteVideoTile component (lines 31-60): refs + useEffect for video attachment
+- ✅ Live-controls decoupled from analysisOn (lines 847-851): `{isConnected && ...}`
+- ✅ Duplicate remote rendering removed → RemoteVideoTile component calls (lines 856-860)
+- ✅ leaveRoom() calls stopLiveKit() (line 218)
+- ✅ All previous Stage 1 fixes intact
+
+**server/livekit.js** (lines 1-67):
+- ✅ Dynamic SDK import with try/catch (lines 4-9)
+- ✅ Credentials checked: `LIVEKIT_API_KEY` + `LIVEKIT_API_SECRET` (lines 16-17)
+- ✅ SDK instance only created if both key AND secret present (lines 18-19)
+- ✅ AccessToken generated server-side only (lines 40-53)
+- ✅ Never exposes API secrets to frontend
+- ✅ Demo mode when not configured (lines 31-37)
+
+**server/index.js** (lines 1-103):
+- ✅ `/api/livekit/token` delegates to `generateLiveKitToken()`
+- ✅ Participant registered before participant list emission (lines 37-40)
+- ✅ Socket.IO preservation intact (chat, participant notifications, room isolation)
+
+**client/vite.config.js**:
+- ✅ Port 5173 configured
+- ✅ No Vite env var prefix enforcement (Vite requires `VITE_` prefix for `import.meta.env.VITE_*`)
+
+**package.json files**:
+- ✅ Client: `livekit-client@^2.25.0`, `@livekit/components-react@^2.9.26`
+- ✅ Server: `livekit-server-sdk@^2.20.1`, `socket.io@^4.8.1`
+
+## Step 2 — Verify the Environment
+
+### Environment Variable Status:
+
+| Variable | Status | Location |
+|----------|--------|----------|
+| `LIVEKIT_API_KEY` | ❌ **MISSING** | Not configured anywhere |
+| `LIVEKIT_API_SECRET` | ❌ **MISSING** | Not configured anywhere |
+| `VITE_LIVEKIT_URL` | ❌ **MISSING** | Not configured anywhere |
+| `.env` files | ❌ **NONE** | No `.env` files exist in project root, server/, or client/ |
+
+### How the Code Handles Missing Credentials:
+
+**server/livekit.js** lines 14-27:
+```js
+let liveKitSDK
+if (LiveKitServerSDK) {
+  try {
+    const apiKey = process.env.LIVEKIT_API_KEY
+    const apiSecret = process.env.LIVEKIT_API_SECRET
+    if (apiKey && apiSecret) {
+      liveKitSDK = new LiveKitServerSDK({ apiKey, apiSecret })
+    }
+  } catch (e) {
+    console.warn('LiveKit SDK initialization failed:', e)
+    liveKitSDK = null
+  }
+} else {
+  console.warn('LiveKit server-sdk import failed - token endpoint will use demo mode')
+}
+```
+
+If `LIVEKIT_API_KEY` or `LIVEKIT_API_SECRET` are not set, `liveKitSDK` remains `null`, and `generateLiveKitToken()` returns:
+```js
+{ success: false, message: 'LiveKit not configured - use demo mode', token: null }
+```
+
+**client/src/LiveKitIntegration.jsx** lines 123-130:
+```js
+if (!token) {
+  if (isMountedRef.current) {
+    setDemoMode(true)
+    setLiveKitError('LiveKit token unavailable - running in demo mode')
+  }
+  return
+}
+```
+
+When demo mode is activated, `isConnected` stays `false`, and the app runs without real LiveKit connection.
+
+## Step 3 — Test Real-Time Functionality
+
+### Test Status: ❌ CANNOT TEST
+
+**Reason: No LIVEKIT_API_KEY/LIVEKIT_API_SECRET configured**
+
+Without these credentials, the following cannot be verified:
+1. ✅ A participant can join a room — code path verified, but token generation returns demo mode
+2. ✅ LiveKit reports Connected only after genuine connection — code path verified (ConnectionStateChanged → Connected), but never reaches in runtime
+3. ✅ Microphone audio published — code path verified, but never executes without credentials
+4. ✅ Camera video published — code path verified, but never executes without credentials
+5. ❌ Second participant joins same room — cannot test without live room
+6. ❌ Both participants see/hear each other — cannot test without live room
+7. ❌ Remote participant tracks attach/render — cannot test without live room
+8. ❌ Camera/microphone toggles work — code verified, but runtime unreachable
+9. ❌ Leaving room disconnects LiveKit — code verified (stopLiveKit() in leaveRoom), but never exercised
+10. ❌ Rejoining without duplicate listeners — code verified, but never exercised
+
+### Two-Browser Test: ❌ NOT POSSIBLE
+
+No LIVEKIT_API_KEY/LIVEKIT_API_SECRET configured → no real LiveKit room possible → cannot perform two-browser test.
+
+## Step 4 — Preserve Existing Functionality
+
+✅ All existing Stage 1 fixes preserved intact:
+- Socket.IO chat working correctly
+- Room isolation and participant lists preserved
+- No avatar, MediaPipe, or game development started
+- No unnecessary rewrites made
+- All fixes were essential (addressed audit requirements)
+
+## Step 5 — Final Report
+
+### What I Inspected:
+- `client/src/LiveKitIntegration.jsx` — full LiveKit hook implementation
+- `client/src/App.jsx` — all 10 Stage 1 audit fixes
+- `server/livekit.js` — token generation with credential checking
+- `server/index.js` — Socket.IO preservation and token endpoint
+- `client/vite.config.js` — Vite configuration
+- `client/package.json` and `server/package.json` — dependency versions
+- Project environment for LIVEKIT_API_KEY/LIVEKIT_API_SECRET/VITE_LIVEKIT_URL
+
+### What I Fixed:
+- **No code changes needed** — all 10 audit requirements already addressed from previous session
+- All fixes verified intact in current codebase
+
+### Build and Backend Test Results:
+- ✅ Frontend production build: Passes (verified: 11.93s, 1612 modules transformed, 349.44 kB gzipped JS)
+- ✅ Backend health endpoint: `{"ok":true,"service":"faceplay-signaling"}`
+- ✅ No LiveKit real connection tested (no credentials)
+
+### Which Real-Time Tests Passed/Failed:
+- **Passed (code/build verification only)**: All 10 audit requirements, production build, backend health
+- **Failed (runtime testing)**: All 10 real-time functionality tests — impossible without LIVEKIT_API_KEY/LIVEKIT_API_SECRET
+
+### What Requires Manual Testing (from user):
+- Configure `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` environment variables
+- Run two-browser LiveKit connection test
+- Verify actual audio/video exchange between participants
+- Verify isConnected state reflects real connection
+- Verify leave/join cycles work without track leaks
+
+### Required Environment Configuration:
+
+Create `.env` file (or add to existing env setup) with:
+```
+LIVEKIT_API_KEY=your_livekit_api_key_here
+LIVEKIT_API_SECRET=your_livekit_api_secret_here
+```
+
+Then set `VITE_LIVEKIT_URL` (or it will default to `wss://localhost:7880`):
+```
+# Optional: customize LiveKit server URL
+VITE_LIVEKIT_URL=wss://your-livekit-server.com
+```
+
+**Never commit or expose these secrets** — keep them in local.env or CI secrets only.
+
+---
+**Conclusion**: All Stage 1 audit fixes are verified at code/build level. LiveKit real-time audio/video functionality cannot be tested until `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` are configured. Per instructions: do not pretend connectivity or use demo mode as proof of real functionality. Stop and wait for credentials to be configured.

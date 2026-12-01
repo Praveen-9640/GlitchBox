@@ -1,0 +1,1032 @@
+import React, { useEffect, useRef, useState } from 'react'
+import { io } from 'socket.io-client'
+import Avatar, { AVATARS, NEUTRAL } from './Avatar.jsx'
+import { useLiveKit } from './LiveKitIntegration'
+import {
+  FaceLandmarker,
+  HandLandmarker,
+  FilesetResolver
+} from '@mediapipe/tasks-vision'
+import HandRenderer from './HandRenderer'
+import { Copy, Send, Sparkles, MessageCircle, Mic, MicOff, Plus, LogIn, ShieldCheck, Smile, Users, Video, VideoOff } from 'lucide-react'
+
+// Socket.IO signaling server URL from environment variable
+// Using import.meta.env per Vite conventions (process may not be defined in browser)
+const SERVER = import.meta.env.VITE_SOCKET_IO_URL || 'http://localhost:3001'
+
+// Mapping of expression names to emoji characters for reaction display
+const reactions = {
+  smile: { emoji: '😊' },
+  surprised: { emoji: '😲' },
+  angry: { emoji: '😠' },
+  sad: { emoji: '😢' },
+  laughing: { emoji: '😂' },
+  confused: { emoji: '😐' },
+  blink: { emoji: '😉' }
+}
+
+
+// === UTILITIES ===
+
+function clamp(value, min, max) {
+  return Math.min(Math.max(value, min), max)
+}
+
+function makeRoomCode() {
+  return Math.random().toString(36).slice(2, 8).toUpperCase()
+}
+
+// Message ID generator for reliable duplicate prevention
+let messageIdCounter = 0
+function makeMessageId() {
+  return `msg_${++messageIdCounter}_${Date.now()}`
+}
+
+// === REMOTE VIDEO TILE ===
+// Each remote participant gets exactly one video tile. The MediaStream is
+// attached via a React ref + useEffect so the video element only updates
+// when that participant's stream actually changes (no duplicate rendering).
+function RemoteVideoTile({ p, stream, avatar }) {
+  const videoRef = useRef(null)
+
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video) return
+    if (stream) {
+      video.srcObject = stream.stream
+      video.play().catch(() => {})
+    } else {
+      video.srcObject = null
+    }
+  }, [stream])
+
+  return (
+    <div className="video-tile remote-tile">
+      {avatar ? (
+        <div className="avatar-stage"><Avatar avatarId={avatar.avatarId} params={{ ...avatar.p, yaw: avatar.yaw || 0, pitch: avatar.pitch || 0 }}/></div>
+      ) : stream ? (
+        <video ref={videoRef} className="remote-video" autoPlay playsInline muted />
+      ) : (
+        <div className="camera-placeholder"><div className="placeholder-avatar other">{p.name?.slice(0,1).toUpperCase()}</div><span>Waiting for video connection</span></div>
+      )}
+      <span className="tile-name">{p.name}</span>
+  )
+}
+
+// === CORE COMPONENT ===
+
+export default function App() {
+  // === SCREEN & ROOM STATE ===
+  const [screen, setScreen] = useState('home')
+  const [roomCode, setRoomCode] = useState('')
+  const [name, setName] = useState('Guest')
+  const [mode, setMode] = useState('normal') // normal | interactive
+  const [cameraOn, setCameraOn] = useState(false)
+  const [micOn, setMicOn] = useState(true)
+  const [analysisOn, setAnalysisOn] = useState(false)
+  const [status, setStatus] = useState('Ready when you are')
+  const [reaction, setReaction] = useState(null)
+  const [messages, setMessages] = useState([])
+  const [message, setMessage] = useState('')
+  const [participants, setParticipants] = useState([])
+  const [displayMode, setDisplayMode] = useState('face') // 'face' | 'avatar'
+  const [avatarId, setAvatarId] = useState('goldie')
+  const [effectsOn, setEffectsOn] = useState(true)
+  const [sensitivity, setSensitivity] = useState(1)
+  const [localParams, setLocalParams] = useState(NEUTRAL)
+  const [audioLevel, setAudioLevel] = useState(0)
+  const [remoteAvatars, setRemoteAvatars] = useState({})
+  const [fx, setFx] = useState(null)
+  const [handCount, setHandCount] = useState(0)
+  const [handGesture, setHandGesture] = useState(null)
+  const [handedness, setHandedness] = useState('right')
+  const [handLandmarks, setHandLandmarks] = useState([])
+  const reactionRefsRef = useRef({})
+  // === CONNECTION STATE TRACKING (PART 2 FIX) ===
+  // Track explicit connection state rather than just conditional rendering.
+  // 'connected' - socket connected and LiveKit connected
+  // 'disconnecting' - socket just disconnected, attempting reconnect
+  // 'reconnecting' - automatic reconnection in progress
+  // 'disconnected' - permanently disconnected, show error message
+  const [connectionState, setConnectionState] = useState('disconnected')
+
+  // === REFS ===
+  const videoRef = useRef(null)
+  const chatRef = useRef(null)
+  const socketRef = useRef(null)
+  const roomRef = useRef(null)
+
+  // LiveKit integration
+  const {
+    localStream,
+    remoteStreams,
+    liveKitError,
+    isConnected,
+    startLiveKit,
+    stopLiveKit,
+    // toggleMicrophone and toggleCamera from the hook are replaced by local functions
+    // that work before LiveKit connects; when connected, the LiveKit tracks are toggled directly
+  } = useLiveKit(roomCode, name, socketRef)
+
+  // Per-parameter refs (avoid re-render cycles)
+  const paramsRef = useRef(NEUTRAL)
+  const modeRef = useRef('face')
+  const avatarRef = useRef('goldie')
+  const effectsRef = useRef(true)
+  const sensRef = useRef(1)
+  const fxTimerRef = useRef(null)
+  const streamRef = useRef(null)
+  const livekitLocalTracksRef = useRef(new Map()) // trackKind -> { track, enabled }
+  const analyserRef = useRef(null)
+  const landmarkerRef = useRef(null)
+  const handLandmarkerRef = useRef(null)
+  const lastReactionRef = useRef({
+    expression: 0,
+    blink: 0
+  })
+  const audioContextRef = useRef(null)
+  const cameraRequestRef = useRef(0)
+  const micOnRef = useRef(true)
+
+  // === ENTER ROOM ===
+
+  async function enterRoom(code) {
+    const clean = code.trim().toUpperCase() || makeRoomCode()
+    roomRef.current = clean
+    setRoomCode(clean)
+    setScreen('room')
+    setStatus('Connecting to room…')
+
+    const socket = io(SERVER, { transports: ['websocket', 'polling'] })
+    socketRef.current = socket
+
+    socket.on('connect', async () => {
+      socket.emit('join-room', { room: clean, name })
+      sendAvatarState()
+      // Start LiveKit connection for real-time audio/video
+      try {
+        await startLiveKit()
+        // startLiveKit() sets its own status/error state;
+        // isConnected is driven by LiveKit's ConnectionStateChanged event,
+        // not by startLiveKit() resolving.
+      } catch (err) {
+        // Unexpected error - startLiveKit already handles its own error state
+        console.error('Unexpected error starting LiveKit:', err)
+      }
+    })
+
+    // --- Socket.IO connection lifecycle ===
+    socket.on('disconnect', () => {
+      setConnectionState('disconnected')
+    })
+
+    socket.on('reconnect_attempt', () => {
+      setConnectionState('reconnecting')
+    })
+
+    socket.on('reconnect', (attemptNumber) => {
+      setConnectionState('connected')
+    })
+
+    socket.on('reconnect_failed', () => {
+      setConnectionState('disconnected')
+    })
+
+    // --- Room users ---
+    socket.on('room-users', users => setParticipants(users))
+
+    // --- User joined ---
+    socket.on('user-joined', user => {
+      // Avoid duplicate: only add if not already in list
+      setParticipants(prev => {
+        if (prev.some(p => p.id === user.id)) return prev
+        return [...prev, user]
+      })
+      // System message about user joining — use actual user.name
+      setMessages(prev => {
+        const last = prev[prev.length - 1]
+        if (last && last.system && last.text === `${user.name} joined the room`) return prev
+        return [...prev, { name: user.name, text: `${user.name} joined the room`, system: true, id: makeMessageId() }]
+      })
+    })
+
+    // --- User left ---
+    socket.on('user-left', id => {
+      setParticipants(prev => prev.filter(p => p.id !== id))
+      // Try to find user name from participants before they're filtered out
+      const user = prev.find(p => p.id === id)
+      const userName = user ? user.name : 'User'
+      setMessages(prev => {
+        const last = prev[prev.length - 1]
+        if (last && last.system && last.text === `${userName} left the room`) return prev
+        return [...prev, { name: userName, text: `${userName} left the room`, system: true, id: makeMessageId() }]
+      })
+    })
+
+    // --- Avatar state ---
+    socket.on('avatar-state', d => {
+      setRemoteAvatars(prev => ({ ...prev, [d.id]: { mode: d.mode, avatarId: d.avatarId, p: d.p } }))
+    })
+
+    // --- Chat message ---
+    socket.on('chat-message', msg => {
+      // Avoid duplicate: check by message ID or name+text combo
+      // Note: server doesn't forward message IDs, so we check name+text instead
+      setMessages(prev => {
+        const last = prev[prev.length - 1]
+        // Prevent duplicate: same sender, same text, same system flag
+        // Use text comparison only since server doesn't forward message IDs
+        if (last && last.name === msg.name && last.text === msg.text && last.system === msg.system) return prev
+        return [...prev, msg]
+      })
+    })
+
+    // --- Reaction ---
+    socket.on('reaction', data => {
+      // Add client-side deduplication: avoid repeated reactions from same user
+      const lastReactionId = `${data.name}-${data.type}-${data.room}`
+      const now = Date.now()
+      const last = reactionRefsRef.current[lastReactionId]
+      if (last && now - last < 3000) return // cooldown: 3s between same reaction from same user
+      reactionRefsRef.current[lastReactionId] = now
+      setReaction({ ...data, id: Date.now() + Math.random() })
+      if (effectsRef.current) triggerFx(data.type)
+      setTimeout(() => setReaction(null), 2300)
+    })
+  }
+
+  // === LEAVE ROOM ===
+
+  function leaveRoom() {
+    socketRef.current?.disconnect()
+    stopCamera()
+    landmarkerRef.current?.close()
+    handLandmarkerRef.current?.close()
+    // Disconnect LiveKit and stop all local tracks
+    stopLiveKit()
+    setScreen('home')
+    setParticipants([])
+    setMessages([])
+    setRemoteAvatars({})
+    setStatus('Ready when you are')
+    messageIdCounter = 0 // reset for fresh room
+  }
+
+  // === CLIPBOARD ===
+
+  function copyToClipboard(text, setMessageFn, originalText) {
+    try {
+      navigator.clipboard.writeText(text)
+      setMessageFn('Code copied!')
+      setTimeout(() => setMessageFn(originalText), 1500)
+    } catch { setMessageFn(originalText) }
+  }
+
+  async function copyCode() {
+    copyToClipboard(roomCode, setStatus, 'Room code copied!')
+  }
+
+  // === AVATAR STATE ===
+
+  function sendAvatarState(extra = {}) {
+    if (!socketRef.current?.connected) return
+    const data = {
+      mode: displayMode,
+      avatarId,
+      params: { ...localParams, ...extra.params },
+      handGesture,
+      handedness,
+      ...extra
+    }
+    socketRef.current.emit('avatar-state', data)
+  }
+
+  // === REACTION FX ===
+
+  function triggerFx(type) {
+    if (!type) return
+    setFx({ type, id: Date.now() + Math.random() })
+    clearTimeout(fxTimerRef.current)
+    fxTimerRef.current = setTimeout(() => setFx(null), 2600)
+  }
+
+  // === CAMERA & TRACKING ===
+
+  async function startCamera() {
+    if (streamRef.current) return // already running
+    const requestId = ++cameraRequestRef.current
+    let stream
+    try {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true })
+      } catch (err) {
+        if (err?.name === 'NotAllowedError' || err?.name === 'NotFoundError' || err?.name === 'OverconstrainedError') {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false })
+        } else throw err
+      }
+    } catch (e) {
+      if (requestId === cameraRequestRef.current) setStatus('Camera permission denied or unavailable')
+      return
+    }
+    if (requestId !== cameraRequestRef.current) {
+      stream.getTracks().forEach(t => t.stop())
+      return
+    }
+    stream.getAudioTracks().forEach(t => { t.enabled = micOnRef.current })
+    streamRef.current = stream
+    // Attach stream to local video element immediately so preview works right away
+    if (videoRef.current) {
+      videoRef.current.muted = true
+      videoRef.current.srcObject = stream
+      const playPromise = videoRef.current.play()
+      if (playPromise && typeof playPromise.catch === 'function') playPromise.catch(() => {})
+    }
+    setCameraOn(true)
+    setStatus('Camera is on')
+  }
+
+  function stopCamera() {
+    cameraRequestRef.current++
+
+    streamRef.current?.getTracks().forEach(track => track.stop())
+    streamRef.current = null
+
+    if (videoRef.current) {
+      videoRef.current.srcObject = null
+    }
+
+    if (analyserRef.current) {
+      analyserRef.current.disconnect()
+      analyserRef.current = null
+    }
+
+    if (audioContextRef.current) {
+      audioContextRef.current.close().catch(console.warn)
+      audioContextRef.current = null
+    }
+
+    setCameraOn(false)
+    setAnalysisOn(false)
+    setAudioLevel(0)
+    setHandCount(0)
+    setHandGesture(null)
+    setStatus('Camera is off')
+  }
+
+  function toggleMic() {
+    const next = !micOnRef.current
+    micOnRef.current = next
+    setMicOn(next)
+    // Enable/disable audio tracks on the local stream
+    streamRef.current?.getAudioTracks().forEach(t => { t.enabled = next })
+    // If LiveKit is connected, also update the published track
+    if (roomRef.current && isConnected) {
+      const lkEntry = livekitLocalTracksRef.current.get('microphone')
+      if (lkEntry && lkEntry.track) {
+        lkEntry.track.enabled = next
+      }
+    } else if (!isConnected) {
+      // Honest error state: show when not connected
+      setStatus(isConnected ? '' : 'Connecting to LiveKit...')
+    }
+  }
+
+  function toggleCamera() {
+    if (!cameraOn) {
+      setCameraOn(true)
+      startCamera()
+    } else {
+      setCameraOn(false)
+      stopCamera()
+    }
+    // Update status honestly based on connection state
+    if (!isConnected) {
+      setStatus(cameraOn ? 'Camera enabled (LiveKit not connected)' : 'Camera off - connecting to LiveKit...')
+    }
+  }
+
+  function chooseMode(m) {
+    setDisplayMode(m)
+    if (m === 'avatar') {
+      if (!cameraOn) setStatus('Turn on your camera first, then enable reactions to animate your avatar')
+      else if (!analysisOn) enableAnalysis()
+    }
+  }
+
+  async function enableAnalysis() {
+    if (!cameraOn || !streamRef.current) {
+      setStatus('Turn on your camera first')
+      return
+    }
+
+    try {
+      setStatus('Loading face and hand tracking…')
+
+      const vision = await FilesetResolver.forVisionTasks(
+        'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm'
+      )
+
+      const faceOptions = {
+        baseOptions: {
+          modelAssetPath:
+            'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
+          delegate: 'GPU'
+        },
+        runningMode: 'VIDEO',
+        numFaces: 1,
+        outputFaceBlendshapes: true
+      }
+
+      const handOptions = {
+        baseOptions: {
+          modelAssetPath:
+            'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+          delegate: 'GPU'
+        },
+        runningMode: 'VIDEO',
+        numHands: 2
+      }
+
+      // Try GPU first, then CPU if GPU initialization fails
+      try {
+        landmarkerRef.current = await FaceLandmarker.createFromOptions(vision, faceOptions)
+        handLandmarkerRef.current = await HandLandmarker.createFromOptions(vision, handOptions)
+      } catch (gpuError) {
+        console.warn('GPU tracking unavailable. Trying CPU.', gpuError)
+
+        landmarkerRef.current?.close()
+        handLandmarkerRef.current?.close()
+
+        landmarkerRef.current = null
+        handLandmarkerRef.current = null
+
+        const cpuFaceOptions = {
+          ...faceOptions,
+          baseOptions: { ...faceOptions.baseOptions, delegate: 'CPU' }
+        }
+
+        const cpuHandOptions = {
+          ...handOptions,
+          baseOptions: { ...handOptions.baseOptions, delegate: 'CPU' }
+        }
+
+        landmarkerRef.current = await FaceLandmarker.createFromOptions(vision, cpuFaceOptions)
+        handLandmarkerRef.current = await HandLandmarker.createFromOptions(vision, cpuHandOptions)
+      }
+
+      // Audio analysis for talking animation
+      if (streamRef.current.getAudioTracks().length > 0) {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext
+        if (AudioContextClass) {
+          const audioContext = new AudioContextClass()
+          const analyser = audioContext.createAnalyser()
+          analyser.fftSize = 256
+          analyser.smoothingTimeConstant = 0.8
+          audioContext.createMediaStreamSource(streamRef.current).connect(analyser)
+          analyserRef.current = analyser
+          audioContextRef.current = audioContext
+
+          if (audioContext.state === 'suspended') {
+            await audioContext.resume()
+          }
+        }
+      }
+
+      setAnalysisOn(true)
+      setMode('interactive')
+      setStatus('Face and hand tracking enabled!')
+    } catch (error) {
+      console.error('MediaPipe initialization failed:', error)
+
+      landmarkerRef.current?.close()
+      handLandmarkerRef.current?.close()
+      landmarkerRef.current = null
+      handLandmarkerRef.current = null
+
+      setAnalysisOn(false)
+      setStatus('Tracking failed to load. Check your internet connection.')
+    }
+  }
+
+  // Attach stream to video element
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video) return
+    if (cameraOn && streamRef.current) {
+      video.muted = true
+      video.srcObject = streamRef.current
+      const p = video.play()
+      if (p && typeof p.catch === 'function') p.catch(() => {})
+    } else {
+      video.srcObject = null
+    }
+  }, [cameraOn, screen])
+
+  // === HEAD MOVEMENT TRACKING REFS ===
+  const headYawRef = useRef(0)
+  const headPitchRef = useRef(0)
+  const headSmoothRef = useRef(0.1)
+
+  // === RELEASE CAMERA/MIC ON UNMOUNT ===
+
+  useEffect(() => {
+    const release = () => streamRef.current?.getTracks().forEach(t => t.stop())
+    window.addEventListener('pagehide', release)
+    return () => {
+      window.removeEventListener('pagehide', release)
+      cameraRequestRef.current++
+      release()
+      streamRef.current = null
+      socketRef.current?.disconnect()
+      landmarkerRef.current?.close()
+      handLandmarkerRef.current?.close()
+      if (audioContextRef.current) {
+        audioContextRef.current.close().catch(console.warn)
+        audioContextRef.current = null
+      }
+    }
+  }, [])
+
+  // === MODE / AVATAR CHANGES ===
+
+  useEffect(() => { sendAvatarState() }, [displayMode, avatarId])
+
+  // === AUTO-SCROLL CHAT TO LATEST ===
+
+  useEffect(() => {
+    const container = chatRef.current
+    if (container) {
+      container.scrollTop = container.scrollHeight
+    }
+  }, [messages])
+
+  // === HAND TRACKING ===
+
+  useEffect(() => {
+    if (!analysisOn) {
+      paramsRef.current = NEUTRAL
+      setLocalParams(NEUTRAL)
+      setHandCount(0)
+      setHandGesture(null)
+      return
+    }
+
+    let rafId = null
+    let lastVideoTime = -1
+    let lastRenderTime = 0
+    let lastSendTime = 0
+
+    const detect = () => {
+      const video = videoRef.current
+      const faceDetector = landmarkerRef.current
+      const handDetector = handLandmarkerRef.current
+
+      rafId = requestAnimationFrame(detect)
+
+      if (
+        !video ||
+        video.readyState < 2 ||
+        video.videoWidth === 0 ||
+        video.currentTime === lastVideoTime
+      ) {
+        return
+      }
+      lastVideoTime = video.currentTime
+
+      const timestamp = performance.now()
+      const now = Date.now()
+
+      let next = { ...paramsRef.current }
+      let faceCategories = {}
+
+      // --- 1. FACE TRACKING ---
+
+      if (faceDetector) {
+        try {
+          const result = faceDetector.detectForVideo(video, timestamp)
+
+          const categories = result.faceBlendshapes?.[0]?.categories || []
+          faceCategories = Object.fromEntries(
+            categories.map(item => [item.categoryName, item.score])
+          )
+
+          const score = name => faceCategories[name] || 0
+
+          if (result.faceLandmarks?.[0]) {
+            const points = result.faceLandmarks[0]
+
+            // Head rotation approximation
+            const nose = points[1]
+            const leftEye = points[33]
+            const rightEye = points[263]
+            const eyeDistance = Math.abs(rightEye.x - leftEye.x) || 0.001
+            const eyeCenterX = (leftEye.x + rightEye.x) / 2
+            const eyeCenterY = (leftEye.y + rightEye.y) / 2
+
+            const yaw = clamp(-((nose.x - eyeCenterX) / eyeDistance) * 2.4, -1, 1)
+            const pitch = clamp(((nose.y - eyeCenterY) / eyeDistance) * 3, -1, 1)
+
+            const target = {
+              blinkL: score('eyeBlinkLeft'),
+              blinkR: score('eyeBlinkRight'),
+              smile: clamp(
+                (score('mouthSmileLeft') + score('mouthSmileRight')) / 1.4,
+                0, 1
+              ),
+              jaw: clamp(score('jawOpen') / 0.7, 0, 1),
+              brow: clamp(
+                Math.max(
+                  score('browInnerUp'),
+                  (score('browOuterUpLeft') + score('browOuterUpRight')) / 2
+                ) / 0.7,
+                0, 1
+              ),
+              yaw,
+              pitch
+            }
+
+            // Smooth avatar movement
+            const previous = paramsRef.current
+            for (const key of Object.keys(target)) {
+              const smoothing = key.startsWith('blink') ? 0.8 : 0.35
+              next[key] = (previous[key] ?? 0) + (target[key] - (previous[key] ?? 0)) * smoothing
+            }
+
+            // Audio-driven mouth movement
+            const analyser = analyserRef.current
+            if (analyser) {
+              const audioData = new Uint8Array(analyser.fftSize)
+              analyser.getByteTimeDomainData(audioData)
+              let sum = 0
+              for (const value of audioData) {
+                const normalized = (value - 128) / 128
+                sum += normalized * normalized
+              }
+              const rms = Math.sqrt(sum / audioData.length)
+              setAudioLevel(rms)
+              const talkingAmount = clamp(rms * 8, 0, 1)
+              next.jaw = clamp(next.jaw * 0.65 + talkingAmount * 0.35, 0, 1)
+            }
+
+            paramsRef.current = next
+
+            if (timestamp - lastRenderTime > 40) {
+              lastRenderTime = timestamp
+              setLocalParams({ ...next })
+            }
+
+            // --- 2. EXPRESSION RECOGNITION ---
+
+            if (effectsRef.current) {
+              const sensitivity = sensRef.current
+              const smile = score('mouthSmileLeft') + score('mouthSmileRight')
+              const brow = Math.max(
+                score('browInnerUp'),
+                (score('browOuterUpLeft') + score('browOuterUpRight')) / 2
+              )
+              const jaw = score('jawOpen')
+              const blinkL = score('eyeBlinkLeft')
+              const blinkR = score('eyeBlinkRight')
+
+              let expression = null
+
+              if (smile > 1.0 / sensitivity && jaw < 0.3) {
+                expression = 'smile'
+              } else if (jaw > 0.55 / sensitivity && brow < 0.3) {
+                expression = 'surprised'
+              } else if (jaw > 0.55 / sensitivity && brow > 0.65 / sensitivity) {
+                expression = 'angry'
+              } else if (brow > 0.6 / sensitivity && smile < 0.3) {
+                expression = 'sad'
+              } else if (brow > 0.6 / sensitivity && smile > 0.8 / sensitivity) {
+                expression = 'laughing'
+              } else if (
+                jaw > 0.4 / sensitivity &&
+                brow > 0.5 / sensitivity &&
+                smile < 1.0 / sensitivity
+              ) {
+                expression = 'confused'
+              }
+
+              const bothEyesBlinking = blinkL > 0.7 && blinkR > 0.7
+
+              if (bothEyesBlinking && now - lastReactionRef.current.blink > 5000) {
+                lastReactionRef.current.blink = now
+                if (!expression) expression = 'blink'
+              }
+
+              const canReact = now - lastReactionRef.current.expression > 2500
+
+              if (expression && canReact) {
+                lastReactionRef.current.expression = now
+
+                const data = {
+                  type: expression,
+                  emoji: reactions[expression].emoji,
+                  name,
+                  room: roomRef.current
+                }
+
+                setReaction({ ...data, id: now })
+                triggerFx(expression)
+
+                socketRef.current?.emit('reaction', data)
+
+                setTimeout(() => setReaction(null), 2300)
+              }
+            }
+          }
+        } catch (error) {
+          console.warn('Face tracking frame failed:', error)
+        }
+      }
+    // --- 3. HAND TRACKING ---
+
+      let hands = []
+      let detectedGesture = null
+      let detectedHandCount = 0
+      let detectedHandedness = 'right'
+
+      if (handDetector) {
+        try {
+          const handResult = handDetector.detectForVideo(video, timestamp)
+          hands = handResult.handLandmarks || []
+
+          const handednessList = handResult.handedness || []
+          detectedHandCount = hands.length
+
+          const gestures = []
+          hands.forEach((landmarks, index) => {
+            const handednessInfo = handednessList[index]?.[0]
+            const label = handednessInfo?.categoryName?.toLowerCase() || 'right'
+            detectedHandedness = label
+
+            const fingerTips = [8, 12, 16, 20]
+            const fingerPips = [6, 10, 14, 18]
+            const fingersRaised = fingerTips.map((tip, i) => {
+              return landmarks[tip].y < landmarks[fingerPips[i]].y - 0.04
+            })
+
+            const indexUp = fingersRaised[0]
+            const middleUp = fingersRaised[1]
+            const ringUp = fingersRaised[2]
+            const pinkyUp = fingersRaised[3]
+
+            const thumbTip = landmarks[4]
+            const thumbIP = landmarks[3]
+            const thumbUp =
+              label === 'right'
+                ? thumbTip.x < thumbIP.x - 0.04
+                : thumbTip.x > thumbIP.x + 0.04
+
+            const raisedCount = fingersRaised.filter(Boolean).length
+
+            let gesture = null
+            if (raisedCount === 0 && !thumbUp) {
+              gesture = 'fist'
+            } else if (indexUp && middleUp && !ringUp && !pinkyUp) {
+              gesture = 'peace-sign'
+            } else if (thumbUp && !indexUp && !middleUp && !ringUp && !pinkyUp) {
+              gesture = 'thumbs-up'
+            } else if (indexUp && !middleUp && !ringUp && !pinkyUp) {
+              gesture = 'pointing'
+            } else if (raisedCount >= 4) {
+              gesture = 'open-palm'
+            } else if (raisedCount >= 2) {
+              gesture = `hand-${raisedCount}`
+            }
+
+            if (gesture) gestures.push(gesture)
+          })
+
+          detectedGesture = gestures[0] || null
+        } catch (error) {
+          console.warn('Hand tracking frame failed:', error)
+        }
+      }
+
+      // Update React states
+      setHandCount(detectedHandCount)
+      setHandGesture(detectedGesture)
+      setHandLandmarks(hands)
+
+      if (detectedHandCount > 0) {
+        setHandedness(detectedHandedness)
+      }
+
+      // --- 4. SEND AVATAR STATE TO ROOM ---
+
+      if (
+        socketRef.current?.connected &&
+        now - lastSendTime > 80
+      ) {
+        lastSendTime = now
+        sendAvatarState({
+          ...next,
+          handGesture: detectedGesture,
+          handedness: detectedHandedness
+        })
+      }
+    }
+
+    detect()
+  }, [analysisOn, name])
+
+  // === SEND MESSAGE ===
+
+  function sendMessage(e) {
+    e.preventDefault()
+    if (!message.trim()) return
+    const msg = { name, text: message.trim(), system: false }
+    // Optimistic add with duplicate check using name+text
+    setMessages(prev => {
+      const last = prev[prev.length - 1]
+      // Prevent duplicate: same sender, same text, same system flag
+      // Note: server doesn't forward message IDs, so we don't check last.id
+      if (last && last.name === msg.name && last.text === msg.text && last.system === msg.system) return prev
+      return [...prev, msg]
+    })
+    socketRef.current?.emit('chat-message', { room: roomRef.current, ...msg })
+    setMessage('')
+  }
+
+  // === CHAT COMPOSE FORM ===
+
+  const chatForm = () => (
+    <div className="chat-compose">
+      <input
+        value={message}
+        onChange={e => setMessage(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { sendMessage(e); e.preventDefault(); } } }
+        placeholder="Type a message..."
+      />
+      <button onClick={sendMessage} className="send-btn">
+        Send
+      </button>
+  )
+
+  // === RENDER ===
+
+  if (screen === 'home') return <main className="landing">
+    <nav className="nav"><div className="brand"><span className="brand-icon"><Sparkles size={19}/></span> faceplay</div><span className="nav-note">Conversations that react to you.</span></nav>
+    <section className="hero">
+      <div className="hero-copy">
+        <div className="eyebrow"><span className="pulse"/> A more expressive way to connect</div>
+        <h1>Less scrolling.<br/><span>More feeling.</span></h1>
+        <p className="lead">Private rooms for your people. Real conversations, playful reactions, and little moments that make being together feel different.</p>
+        <div className="entry-card">
+          <label>Your display name</label><input value={name} onChange={e=>setName(e.target.value)} maxLength={24} placeholder="Enter your name"/>
+          <button className="primary" onClick={()=>enterRoom(makeRoomCode())}><Plus size={18}/> Create a private room</button>
+          <div className="join-row"><input value={roomCode} onChange={e=>setRoomCode(e.target.value)} placeholder="Enter room code"/><button className="secondary" onClick={()=>enterRoom(roomCode)}><LogIn size={17}/> Join</button></div>
+          <small>Anyone with your room code can request to join. Share it only with people you trust.</small>
+      </div>
+      <div className="hero-art">
+        <div className="orbit orbit-one"/><div className="orbit orbit-two"/>
+        <div className="avatar-card card-one"><div className="avatar peach">😊</div><span>Good vibes</span></div>
+        <div className="avatar-card card-two"><div className="avatar violet">😮</div><span>Wait, what?!</span></div>
+        <div className="avatar-card card-three"><div className="avatar mint">😂</div><span>Can't stop laughing</span></div>
+        <div className="center-orb"><Sparkles size={42}/><b>face<br/>play</b></div>
+        <div className="floating-chip chip-one">✨ Live reactions</div><div className="floating-chip chip-two">♡ Your private space</div>
+      </div>
+    </section>
+    <section className="feature-strip"><div><Video/><b>Private video rooms</b><span>Just your people</span></div><div><Smile/><b>Expressive reactions</b><span>Opt-in face tracking</span></div><div><ShieldCheck/><b>Privacy first</b><span>Process on your device</span></div></section>
+    <footer>FACEPLAY · A little more human, a little more fun.</footer>
+  </main>
+
+  return <main className="room-shell">
+    <header className="room-header"><div className="brand"><span className="brand-icon"><Sparkles size={18}/></span> faceplay</div><div className="room-title"><b>Private room</b><span>Room {roomCode}</span></div><div className="header-right"><span className="live-dot"/> {status}</div></header>
+
+    {/* Main area: video grid with right-side chat sidebar */}
+    <div className="room-layout">
+      <section className="stage">
+      <div className="stage-top"><div><span className="eyebrow">YOUR SPACE</span><h2>Good to see you, {name}.</h2></div><div className="mode-switch"><button className={mode==='normal'?'selected':''} onClick={()=>setMode('normal')}>Normal</button><button className={mode==='interactive'?'selected':''} onClick={()=>{setMode('interactive'); if(!analysisOn) enableAnalysis()}}><Sparkles size={14}/> Interactive</button></div></div>
+      
+      <div className="control-bar">
+        <div className="control">
+          <button onClick={toggleCamera} className="live-btn" title="Toggle camera"><Video size={16}/></button>
+          <span>Camera</span>
+        <div className="control">
+          <button onClick={toggleMic} className="live-btn" title="Toggle microphone"><Mic size={16}/></button>
+          <span>Mic</span>
+        <button className="leave-btn" onClick={leaveRoom}>Leave</button>
+      </div>
+
+      <div className="studio">
+      
+        <div className="control">
+          <button onClick={toggleCamera} className="live-btn" title="Toggle camera"><Video size={16}/></button>
+          <span>Camera</span>
+        <div className="control">
+          <button onClick={toggleMic} className="live-btn" title="Toggle microphone"><Mic size={16}/></button>
+          <span>Mic</span>
+        <button className="leave-btn" onClick={leaveRoom}>Leave</button>
+        <div className="seg" role="group" aria-label="Display mode"><button className={displayMode==='face'?'selected':''} onClick={()=>chooseMode('face')}><Video size={14}/> Direct Face</button><button className={displayMode==='avatar'?'selected':''} onClick={()=>chooseMode('avatar')}><Smile size={14}/> Living Avatar</button></div>
+      
+        <div className="control">
+          <button onClick={toggleCamera} className="live-btn" title="Toggle camera"><Video size={16}/></button>
+          <span>Camera</span>
+        <div className="control">
+          <button onClick={toggleMic} className="live-btn" title="Toggle microphone"><Mic size={16}/></button>
+          <span>Mic</span>
+        <button className="leave-btn" onClick={leaveRoom}>Leave</button>
+      
+        <div className="control">
+          <button onClick={toggleCamera} className="live-btn" title="Toggle camera"><Video size={16}/></button>
+          <span>Camera</span>
+        <div className="control">
+          <button onClick={toggleMic} className="live-btn" title="Toggle microphone"><Mic size={16}/></button>
+          <span>Mic</span>
+        <button className="leave-btn" onClick={leaveRoom}>Leave</button>
+
+      
+        <div className="control">
+          <button onClick={toggleCamera} className="live-btn" title="Toggle camera"><Video size={16}/></button>
+          <span>Camera</span>
+          <button onClick={toggleMic} className="live-btn" title="Toggle microphone"><Mic size={16}/></button>
+          <span>Mic</span>
+        <button className="leave-btn" onClick={leaveRoom}>Leave</button>
+        <label className="fx-toggle"><input type="checkbox" checked={effectsOn} onChange={e=>setEffectsOn(e.target.checked)}/> Shared effects</label>
+      
+        <div className="control">
+          <button onClick={toggleCamera} className="live-btn" title="Toggle camera"><Video size={16}/></button>
+          <span>Camera</span>
+        <div className="control">
+          <button onClick={toggleMic} className="live-btn" title="Toggle microphone"><Mic size={16}/></button>
+          <span>Mic</span>
+        <button className="leave-btn" onClick={leaveRoom}>Leave</button>
+        <label className="sens">Sensitivity <input type="range" min="0.6" max="1.6" step="0.1" value={sensitivity} onChange={e=>setSensitivity(Number(e.target.value))}/></label>
+      
+        <div className="control">
+          <button onClick={toggleCamera} className="live-btn" title="Toggle camera"><Video size={16}/></button>
+          <span>Camera</span>
+        <div className="control">
+          <button onClick={toggleMic} className="live-btn" title="Toggle microphone"><Mic size={16}/></button>
+          <span>Mic</span>
+        <button className="leave-btn" onClick={leaveRoom}>Leave</button>
+      </div>
+      </div>
+      
+        <div className="control">
+          <button onClick={toggleCamera} className="live-btn" title="Toggle camera"><Video size={16}/></button>
+          <span>Camera</span>
+        <div className="control">
+          <button onClick={toggleMic} className="live-btn" title="Toggle microphone"><Mic size={16}/></button>
+          <span>Mic</span>
+        <button className="leave-btn" onClick={leaveRoom}>Leave</button>
+      </div>
+      <div className="video-grid">
+      
+        <div className="control">
+          <button onClick={toggleCamera} className="live-btn" title="Toggle camera"><Video size={16}/></button>
+          <span>Camera</span>
+        <div className="control">
+          <button onClick={toggleMic} className="live-btn" title="Toggle microphone"><Mic size={16}/></button>
+        <button className="leave-btn" onClick={leaveRoom}>Leave</button>
+      </div>
+        <div className="video-tile local-tile">
+    </section>
+      
+        <div className="control">
+          <button onClick={toggleCamera} className="live-btn" title="Toggle camera"><Video size={16}/></button>
+          <span>Camera</span>
+        <div className="control">
+          <button onClick={toggleMic} className="live-btn" title="Toggle microphone"><Mic size={16}/></button>
+          <span>Mic</span>
+        <button className="leave-btn" onClick={leaveRoom}>Leave</button>
+      </div>
+          <video ref={videoRef} className={!cameraOn ? 'local-video is-hidden' : 'local-video'} autoPlay muted playsInline/>{displayMode==='avatar' ? <div className="avatar-stage"><Avatar avatarId={avatarId} params={localParams}/>{!analysisOn && <span className="avatar-hint">{cameraOn ? 'Enable reactions to animate' : 'Camera off'}</span>}</div> : !cameraOn && <div className="camera-placeholder"><div className="placeholder-avatar">{name.slice(0,1).toUpperCase()}</div><span>Camera off</span></div>}
+      
+        <div className="control">
+          <button onClick={toggleCamera} className="live-btn" title="Toggle camera"><Video size={16}/></button>
+          <span>Camera</span>
+        <div className="control">
+          <button onClick={toggleMic} className="live-btn" title="Toggle microphone"><Mic size={16}/></button>
+          <span>Mic</span>
+        <button className="leave-btn" onClick={leaveRoom}>Leave</button>
+      </div>
+          <HandRenderer
+      
+        <div className="control">
+          <button onClick={toggleCamera} className="live-btn" title="Toggle camera"><Video size={16}/></button>
+          <span>Camera</span>
+        <div className="control">
+          <button onClick={toggleMic} className="live-btn" title="Toggle microphone"><Mic size={16}/></button>
+          <span>Mic</span>
+        <button className="leave-btn" onClick={leaveRoom}>Leave</button>
+      </div>
+            handLandmarks={handLandmarks}
+      
+        <div className="control">
+          <button onClick={toggleCamera} className="live-btn" title="Toggle camera"><Video size={16}/></button>
+          <span>Camera</span>
+        <div className="control">
+          <button onClick={toggleMic} className="live-btn" title="Toggle microphone"><Mic size={16}/></button>
+          <span>Mic</span>
+        <button className="leave-btn" onClick={leaveRoom}>Leave</button>
+      </div>
+            videoWidth={videoRef.current?.videoWidth || 640}
+        </div>
+      </div>
+    </section>
+  </div>
+</main>

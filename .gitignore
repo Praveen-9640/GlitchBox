@@ -1,0 +1,11 @@
+# Dependencies
+node_modules
+dist
+
+# Environment Variables (never commit secrets!)
+.env
+.env.local
+
+# Build artifacts
+*.log
+*.orig
