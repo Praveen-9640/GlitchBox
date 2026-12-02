@@ -26,18 +26,8 @@ const corsOptions = {
 }
 
 const app = express()
-<<<<<<< HEAD
-
-app.use(cors({ origin: '*' }))
-
-app.get('/health', (_, res) => {
-  res.json({ ok: true, service: 'faceplay-signaling' })
-})
-
-=======
 app.use(cors(corsOptions))
 app.get('/health', (_, res) => res.json({ ok: true, service: 'faceplay-signaling' }))
->>>>>>> 34d9157 (Fix production deployment connection)
 app.get('/api/livekit/token', async (req, res) => {
   try {
     const { room, participantIdentity, participantName } = req.query
@@ -65,21 +55,11 @@ app.get('/api/livekit/token', async (req, res) => {
 })
 
 const httpServer = createServer(app)
-<<<<<<< HEAD
-
-const io = new Server(httpServer, {
-  cors: {
-    origin: '*',
-  },
-})
-
-=======
 const io = new Server(httpServer, {
   path: '/socket.io',
   cors: corsOptions,
   transports: ['polling', 'websocket']
 })
->>>>>>> 34d9157 (Fix production deployment connection)
 const rooms = new Map()
 
 io.on('connection', (socket) => {
@@ -271,15 +251,8 @@ io.on('connection', (socket) => {
     }
   })
 })
-<<<<<<< HEAD
-
-// Render-compatible port
-const PORT = process.env.PORT || 3001
+const PORT = Number(process.env.PORT) || 3001
 
 httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(`FacePlay signaling server running on port ${PORT}`)
 })
-=======
-const PORT = Number(process.env.PORT) || 3001
-httpServer.listen(PORT, '0.0.0.0', () => console.log(`FacePlay signaling server running on port ${PORT}`))
->>>>>>> 34d9157 (Fix production deployment connection)
