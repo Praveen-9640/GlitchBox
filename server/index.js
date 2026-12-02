@@ -30,10 +30,17 @@ app.use(cors(corsOptions))
 app.get('/health', (_, res) => res.json({ ok: true, service: 'faceplay-signaling' }))
 app.get('/api/livekit/token', async (req, res) => {
   try {
-    const { room, participantIdentity, participantName } = req.query
+    const room = typeof req.query.room === 'string' ? req.query.room.trim() : ''
+    const participantIdentity = typeof req.query.participantIdentity === 'string'
+      ? req.query.participantIdentity.trim()
+      : ''
+    const participantName = typeof req.query.participantName === 'string'
+      ? req.query.participantName.trim()
+      : ''
 
     if (!room || !participantIdentity) {
       return res.status(400).json({
+        success: false,
         error: 'room and participantIdentity are required',
       })
     }
@@ -41,14 +48,28 @@ app.get('/api/livekit/token', async (req, res) => {
     const result = await generateLiveKitToken(
       room,
       participantIdentity,
-      participantName
+      participantName || participantIdentity
     )
 
-    res.json(result)
+    if (!result.success || !result.token) {
+      return res.status(result.statusCode || 503).json({
+        success: false,
+        error: result.message || 'Failed to generate LiveKit token',
+        message: result.message || 'Failed to generate LiveKit token',
+      })
+    }
+
+    res.json({
+      success: true,
+      token: result.token,
+      url: result.url,
+      message: result.message,
+    })
   } catch (err) {
-    console.error('LiveKit token generation error:', err)
+    console.error('LiveKit token generation error:', err?.message || 'Unknown error')
 
     res.status(500).json({
+      success: false,
       error: 'Failed to generate LiveKit token',
     })
   }

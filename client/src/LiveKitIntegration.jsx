@@ -60,33 +60,36 @@ export function useLiveKit(roomCode, name, socketRef) {
       const contentType = response.headers.get('content-type') || ''
       const rawBody = await response.text()
 
-      if (!response.ok) {
-        throw new Error(`LiveKit token request to ${endpoint} failed with HTTP ${response.status} (${contentType || 'no content-type'})`)
+      let data = null
+      if (contentType.toLowerCase().includes('application/json')) {
+        try {
+          data = JSON.parse(rawBody)
+        } catch (parseErr) {
+          throw new Error(`Invalid JSON from ${endpoint} (HTTP ${response.status}): ${parseErr.message}`)
+        }
       }
 
-      if (!contentType.toLowerCase().includes('application/json')) {
+      if (!response.ok) {
+        const serverMsg = data?.error || data?.message
+        throw new Error(serverMsg || `LiveKit token request failed with HTTP ${response.status}`)
+      }
+
+      if (!data) {
         throw new Error(`Expected JSON from ${endpoint} (HTTP ${response.status}), received ${contentType || 'unknown'}`)
       }
 
-      let data
-      try {
-        data = JSON.parse(rawBody)
-      } catch (parseErr) {
-        throw new Error(`Invalid JSON from ${endpoint} (HTTP ${response.status}): ${parseErr.message}`)
+      if (!data.success || !data.token) {
+        throw new Error(data.error || data.message || 'LiveKit token unavailable from backend')
       }
 
-      if (!data.token) {
-        if (isMountedRef.current && data.message) {
-          setLiveKitError(data.message)
-        }
-        return null
+      return {
+        token: data.token,
+        url: (typeof data.url === 'string' && data.url.trim()) ? data.url.trim() : getLiveKitUrl()
       }
-
-      return data.token
     } catch (error) {
-      console.error('LiveKit token error:', error)
+      console.error('LiveKit token error:', error?.message || error)
       if (isMountedRef.current) {
-        setLiveKitError(error.message || `LiveKit token request to ${endpoint} failed`)
+        setLiveKitError(error?.message || `LiveKit token request failed`)
       }
       return null
     } finally {
@@ -174,17 +177,19 @@ export function useLiveKit(roomCode, name, socketRef) {
         setLocalStream(stream)
       }
 
-      // Generate token
-      const token = await generateToken(overrideRoomCode, overrideIdentity)
+      // Generate token & trusted LiveKit URL from backend
+      const tokenResult = await generateToken(overrideRoomCode, overrideIdentity)
 
-      if (!token) {
-        // No token - demo mode
+      if (!tokenResult?.token) {
         if (isMountedRef.current) {
-          setDemoMode(true)
-          setLiveKitError(prev => prev || 'LiveKit token unavailable - running in demo mode')
+          setDemoMode(false)
+          setIsConnected(false)
+          setLiveKitError(prev => prev || 'LiveKit authentication unavailable from backend')
         }
         return
       }
+
+      const { token, url: livekitUrl } = tokenResult
 
       // Import LiveKit client
       const LiveKit = await getLiveKitClient()
@@ -287,18 +292,16 @@ export function useLiveKit(roomCode, name, socketRef) {
         console.log('Local track unpublished:', publication.trackSid)
       })
 
-      // Connect to LiveKit server
-      const livekitUrl = getLiveKitUrl()
-
+      // Connect to the LiveKit server URL returned by the trusted backend
       try {
         await room.connect(livekitUrl, token, {
           autoSubscribe: true,
         })
       } catch (connectError) {
-        console.error('Room connect failed:', connectError)
+        console.error('Room connect failed:', connectError?.message || connectError)
         if (isMountedRef.current) {
-          setDemoMode(true)
-          setLiveKitError(`Connection failed: ${connectError.message} - running in demo mode`)
+          setDemoMode(false)
+          setLiveKitError(`LiveKit authentication/connection failed: ${connectError?.message || 'unable to connect'}`)
           setIsConnected(false)
         }
         cleanupRoom()
