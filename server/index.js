@@ -170,22 +170,30 @@ io.on('connection', (socket) => {
   })
 
   socket.on('avatar-state', (data) => {
-    if (
-      !data ||
-      data.room !== socket.data.room ||
-      !socket.data.limitAvatar?.()
-    ) {
+    if (!data || data.room !== socket.data.room) {
       return
     }
 
     const clean = sanitizeAvatarState(data)
-
-    if (clean) {
-      socket.to(data.room).emit('avatar-state', {
-        id: socket.id,
-        ...clean,
-      })
+    if (!clean) {
+      return
     }
+
+    // Never rate-limit mode switches (Direct Face <-> Living Avatar) or avatar changes
+    const isModeOrAvatarChange =
+      clean.mode !== socket.data.lastAvatarMode ||
+      clean.avatarId !== socket.data.lastAvatarId
+    if (!isModeOrAvatarChange && !socket.data.limitAvatar?.()) {
+      return
+    }
+
+    socket.data.lastAvatarMode = clean.mode
+    socket.data.lastAvatarId = clean.avatarId
+
+    socket.to(data.room).emit('avatar-state', {
+      id: socket.id,
+      ...clean,
+    })
   })
 
   socket.on('game-start', (data) => {

@@ -24,6 +24,7 @@ export function useLiveKit(roomCode, name, socketRef) {
   const [remoteStreams, setRemoteStreams] = useState([])
   const [liveKitError, setLiveKitError] = useState(null)
   const [isConnected, setIsConnected] = useState(false)
+  const [connectionStatus, setConnectionStatus] = useState('disconnected') // disconnected | connecting | connected | reconnecting | auth_failed
   const [tokenLoading, setTokenLoading] = useState(false)
   const [demoMode, setDemoMode] = useState(false)
 
@@ -32,6 +33,7 @@ export function useLiveKit(roomCode, name, socketRef) {
   const remoteTracksRef = useRef(new Map()) // trackSid -> { track, participantIdentity, kind }
   const localTracksRef = useRef(new Map()) // trackKind -> { track, publication }
   const isMountedRef = useRef(true)
+  const isConnectingRef = useRef(false)
 
   useEffect(() => {
     isMountedRef.current = true
@@ -82,9 +84,14 @@ export function useLiveKit(roomCode, name, socketRef) {
         throw new Error(data.error || data.message || 'LiveKit token unavailable from backend')
       }
 
+      const resolvedUrl = (typeof data.url === 'string' && data.url.trim()) ? data.url.trim() : getLiveKitUrl()
+      if (!resolvedUrl) {
+        throw new Error('LiveKit server URL missing from backend token response')
+      }
+
       return {
         token: data.token,
-        url: (typeof data.url === 'string' && data.url.trim()) ? data.url.trim() : getLiveKitUrl()
+        url: resolvedUrl
       }
     } catch (error) {
       console.error('LiveKit token error:', error?.message || error)
@@ -136,6 +143,11 @@ export function useLiveKit(roomCode, name, socketRef) {
   }
 
   async function startLiveKit(options = {}) {
+    if (isConnectingRef.current) {
+      return
+    }
+    isConnectingRef.current = true
+
     const overrideRoomCode = typeof options === 'string' ? options : options?.roomCode
     const overrideIdentity = typeof options === 'object' ? options?.participantIdentity : undefined
     const existingStream = typeof options === 'object' ? options?.stream : undefined
@@ -144,9 +156,14 @@ export function useLiveKit(roomCode, name, socketRef) {
       : true
 
     try {
-      setLiveKitError(null)
-      setIsConnected(false)
-      setDemoMode(false)
+      // Properly disconnect any previous LiveKit room instance before reconnecting
+      cleanupRoom()
+      if (isMountedRef.current) {
+        setLiveKitError(null)
+        setIsConnected(false)
+        setConnectionStatus('connecting')
+        setDemoMode(false)
+      }
 
       // Reuse existing stream if provided; otherwise request audio (and video if available)
       let stream = existingStream || null
@@ -184,6 +201,7 @@ export function useLiveKit(roomCode, name, socketRef) {
         if (isMountedRef.current) {
           setDemoMode(false)
           setIsConnected(false)
+          setConnectionStatus('auth_failed')
           setLiveKitError(prev => prev || 'LiveKit authentication unavailable from backend')
         }
         return
@@ -271,16 +289,19 @@ export function useLiveKit(roomCode, name, socketRef) {
 
       room.on(RoomEvent.ConnectionStateChanged, (state) => {
         console.log('Connection state changed:', state)
+        if (!isMountedRef.current) return
         if (state === LiveKit.ConnectionState.Connected) {
-          if (isMountedRef.current) {
-            setIsConnected(true)
-            setLiveKitError(null)
-            setDemoMode(false)
-          }
+          setIsConnected(true)
+          setConnectionStatus('connected')
+          setLiveKitError(null)
+          setDemoMode(false)
+        } else if (state === LiveKit.ConnectionState.Reconnecting) {
+          setConnectionStatus('reconnecting')
+        } else if (state === LiveKit.ConnectionState.Connecting) {
+          setConnectionStatus('connecting')
         } else if (state === LiveKit.ConnectionState.Disconnected) {
-          if (isMountedRef.current) {
-            setIsConnected(false)
-          }
+          setIsConnected(false)
+          setConnectionStatus(prev => (prev === 'auth_failed' ? 'auth_failed' : 'disconnected'))
         }
       })
 
@@ -301,6 +322,7 @@ export function useLiveKit(roomCode, name, socketRef) {
         console.error('Room connect failed:', connectError?.message || connectError)
         if (isMountedRef.current) {
           setDemoMode(false)
+          setConnectionStatus('auth_failed')
           setLiveKitError(`LiveKit authentication/connection failed: ${connectError?.message || 'unable to connect'}`)
           setIsConnected(false)
         }
@@ -355,13 +377,16 @@ export function useLiveKit(roomCode, name, socketRef) {
       }
 
     } catch (error) {
-      console.error('LiveKit error:', error)
+      console.error('LiveKit error:', error?.message || error)
       if (isMountedRef.current) {
-        setDemoMode(true)
-        setLiveKitError(`Unable to start LiveKit: ${error.message} - running in demo mode`)
+        setDemoMode(false)
+        setConnectionStatus('auth_failed')
+        setLiveKitError(`Unable to start LiveKit: ${error?.message || 'unknown error'}`)
         setIsConnected(false)
       }
       cleanupRoom()
+    } finally {
+      isConnectingRef.current = false
     }
   }
 
@@ -507,6 +532,7 @@ export function useLiveKit(roomCode, name, socketRef) {
     remoteStreams,
     liveKitError,
     isConnected,
+    connectionStatus,
     tokenLoading,
     demoMode,
     startLiveKit,

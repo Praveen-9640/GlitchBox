@@ -680,7 +680,9 @@ export default function App() {
   }
 
   function chooseMode(m) {
+    modeRef.current = m
     setDisplayMode(m)
+    sendAvatarState({ mode: m })
     if (m === 'face') {
       setAvatarPickerOpen(false)
     } else if (m === 'avatar') {
