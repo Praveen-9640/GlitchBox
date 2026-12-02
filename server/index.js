@@ -8,7 +8,7 @@ import {
   sanitizeReaction,
   createLimiter,
 } from './validate.js'
-import { generateLiveKitToken } from './livekit.js'
+import { generateLiveKitToken, getLiveKitConfigStatus } from './livekit.js'
 
 const allowedOrigins = (process.env.CLIENT_ORIGIN || 'https://glitchbox-sigma.vercel.app,http://localhost:5173,http://127.0.0.1:5173')
   .split(',')
@@ -50,6 +50,17 @@ app.get('/api/livekit/token', async (req, res) => {
       participantIdentity,
       participantName || participantIdentity
     )
+
+    const status = getLiveKitConfigStatus()
+    console.log('[LiveKit token]', {
+      room,
+      participantIdentity,
+      livekitHost: status.livekitHost,
+      keyPrefix: status.keyPrefix,
+      success: result.success,
+      statusCode: result.statusCode || (result.success ? 200 : 503),
+      error: result.success ? null : result.message
+    })
 
     if (!result.success || !result.token) {
       return res.status(result.statusCode || 503).json({
@@ -276,4 +287,5 @@ const PORT = Number(process.env.PORT) || 3001
 
 httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(`FacePlay signaling server running on port ${PORT}`)
+  console.log('[LiveKit config]', getLiveKitConfigStatus())
 })

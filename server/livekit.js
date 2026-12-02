@@ -8,13 +8,27 @@ try {
 }
 
 export function getLiveKitConfigStatus() {
+  const url = process.env.LIVEKIT_URL?.trim() || ''
+  const key = process.env.LIVEKIT_API_KEY?.trim() || ''
+  const secret = process.env.LIVEKIT_API_SECRET?.trim() || ''
   const missing = []
-  if (!process.env.LIVEKIT_URL?.trim()) missing.push('LIVEKIT_URL')
-  if (!process.env.LIVEKIT_API_KEY?.trim()) missing.push('LIVEKIT_API_KEY')
-  if (!process.env.LIVEKIT_API_SECRET?.trim()) missing.push('LIVEKIT_API_SECRET')
+  if (!url) missing.push('LIVEKIT_URL')
+  if (!key) missing.push('LIVEKIT_API_KEY')
+  if (!secret) missing.push('LIVEKIT_API_SECRET')
+  let livekitHost = null
+  try {
+    if (url) livekitHost = new URL(url).host
+  } catch {
+    livekitHost = 'invalid-url'
+  }
   return {
     configured: Boolean(AccessToken) && missing.length === 0,
     sdkAvailable: Boolean(AccessToken),
+    hasUrl: Boolean(url),
+    hasKey: Boolean(key),
+    hasSecret: Boolean(secret),
+    livekitHost,
+    keyPrefix: key ? `${key.slice(0, 4)}...` : null,
     missing
   }
 }

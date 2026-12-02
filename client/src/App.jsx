@@ -148,13 +148,40 @@ function RemoteVideoTile({ p, stream, audioStream, avatar }) {
   )
 }
 
+// === SESSION & ROUTING HELPERS ===
+function parseRoomFromPath(pathname) {
+  const path = (pathname || '/').trim()
+  if (path === '/' || path === '') return { type: 'home', code: '' }
+  const match = path.match(/^\/(?:room|join)\/([A-Za-z0-9_-]{2,24})\/?$/i)
+  if (match) return { type: 'room', code: match[1].toUpperCase() }
+  if (/^\/(?:room|join)(\/|$)/i.test(path)) return { type: 'invalid', code: '' }
+  return { type: 'home', code: '' }
+}
+
+function readSession(key, fallback) {
+  try {
+    const val = window.sessionStorage.getItem(key)
+    return val !== null ? val : fallback
+  } catch {
+    return fallback
+  }
+}
+
+function writeSession(key, value) {
+  try {
+    if (value === null || value === undefined) window.sessionStorage.removeItem(key)
+    else window.sessionStorage.setItem(key, String(value))
+  } catch {}
+}
+
 // === CORE COMPONENT ===
 
 export default function App() {
   // === SCREEN & ROOM STATE ===
   const [screen, setScreen] = useState('home')
+  const [routeError, setRouteError] = useState(null)
   const [roomCode, setRoomCode] = useState('')
-  const [name, setName] = useState('Guest')
+  const [name, setName] = useState(() => readSession('faceplay_name', 'Guest'))
   const [mode, setMode] = useState('normal') // 'normal' | 'interactive'
   const [cameraOn, setCameraOn] = useState(false)
   const [micOn, setMicOn] = useState(true)
@@ -165,8 +192,14 @@ export default function App() {
   const [message, setMessage] = useState('')
   const [participants, setParticipants] = useState([])
   const [activeTab, setActiveTab] = useState('chat')
-  const [displayMode, setDisplayMode] = useState('face') // 'face' | 'avatar'
-  const [avatarId, setAvatarId] = useState(AVATARS[0].id)
+  const [displayMode, setDisplayMode] = useState(() => {
+    const saved = readSession('faceplay_displayMode', 'face')
+    return saved === 'avatar' ? 'avatar' : 'face'
+  })
+  const [avatarId, setAvatarId] = useState(() => {
+    const saved = readSession('faceplay_avatarId', AVATARS[0].id)
+    return AVATARS.some(a => a.id === saved) ? saved : AVATARS[0].id
+  })
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false)
   const [effectsOn, setEffectsOn] = useState(true)
   const [sensitivity, setSensitivity] = useState(1)
@@ -211,9 +244,12 @@ export default function App() {
 
   // Per-parameter refs (avoid re-render cycles)
   const paramsRef = useRef(NEUTRAL)
-  const modeRef = useRef('face')
+  const modeRef = useRef(displayMode)
   modeRef.current = displayMode
-  const avatarRef = useRef(AVATARS[0].id)
+  const avatarRef = useRef(avatarId)
+  avatarRef.current = avatarId
+  const nameRef = useRef(name)
+  nameRef.current = name
   const avatarPickerRef = useRef(null)
   const effectsRef = useRef(true)
   const sensRef = useRef(1)
@@ -237,23 +273,60 @@ export default function App() {
   const hadHandsRef = useRef(false)
   const audioBufferRef = useRef(null)
 
+  // Persist session preferences & chat history per room
+  useEffect(() => { writeSession('faceplay_name', name) }, [name])
+  useEffect(() => { writeSession('faceplay_displayMode', displayMode) }, [displayMode])
+  useEffect(() => { writeSession('faceplay_avatarId', avatarId) }, [avatarId])
+  useEffect(() => {
+    if (screen === 'room' && roomCode) {
+      try {
+        writeSession(`faceplay_chat_${roomCode}`, JSON.stringify(messages.slice(-100)))
+      } catch {}
+    }
+  }, [screen, roomCode, messages])
+
   // === ENTER ROOM ===
 
-  async function enterRoom(code) {
-    const clean = code.trim().toUpperCase() || makeRoomCode()
+  async function enterRoom(code, options = {}) {
+    const clean = (code || '').trim().toUpperCase() || makeRoomCode()
+    const effectiveName = (options.name ?? nameRef.current ?? name ?? 'Guest').trim().slice(0, 24) || 'Guest'
+    nameRef.current = effectiveName
     roomRef.current = clean
+    setRouteError(null)
     setRoomCode(clean)
     setScreen('room')
     setConnectionState('connecting')
     setStatus('Connecting to backend…')
 
-    // Clean up any prior socket before creating a new connection
+    // Restore chat history for this room if reloading
+    if (options.restoreChat) {
+      try {
+        const savedChat = readSession(`faceplay_chat_${clean}`, '')
+        if (savedChat) {
+          const parsedChat = JSON.parse(savedChat)
+          if (Array.isArray(parsedChat)) setMessages(parsedChat)
+        }
+      } catch {}
+    }
+
+    // Keep persistent /room/:roomCode URL in browser history
+    if (typeof window !== 'undefined') {
+      const targetPath = `/room/${encodeURIComponent(clean)}`
+      if (window.location.pathname !== targetPath) {
+        if (options.replaceUrl) window.history.replaceState({ roomCode: clean }, '', targetPath)
+        else window.history.pushState({ roomCode: clean }, '', targetPath)
+      }
+      writeSession('faceplay_room', clean)
+    }
+
+    // Clean up any prior socket & LiveKit connection before creating a new one
     if (socketRef.current) {
       socketRef.current.removeAllListeners()
       socketRef.current.io?.removeAllListeners?.()
       socketRef.current.disconnect()
       socketRef.current = null
     }
+    stopLiveKit()
 
     const socket = io(SERVER, {
       path: '/socket.io',
@@ -269,13 +342,13 @@ export default function App() {
     socket.on('connect', async () => {
       setConnectionState('joining')
       setStatus('Socket connected — joining room…')
-      socket.emit('join-room', { room: clean, name })
+      socket.emit('join-room', { room: clean, name: effectiveName })
       sendAvatarState()
-      // Start LiveKit connection for real-time audio/video
+      // Start LiveKit connection for real-time audio/video (always requests a fresh token)
       try {
         await startLiveKit({
           roomCode: clean,
-          participantIdentity: socket.id || name,
+          participantIdentity: socket.id || effectiveName,
           stream: streamRef.current,
           publishRawVideo: modeRef.current === 'face'
         })
@@ -321,6 +394,7 @@ export default function App() {
       setParticipants(unique)
       setConnectionState('connected')
       setStatus(isConnected ? 'LiveKit connected' : 'Joined room')
+      sendAvatarState()
     })
 
     // --- User joined ---
@@ -332,6 +406,8 @@ export default function App() {
         participantsRef.current = next
         return next
       })
+      // Re-broadcast current avatar state so the newly joined participant sees it immediately
+      sendAvatarState()
       // System message about user joining — use actual user.name
       setMessages(prev => {
         const last = prev[prev.length - 1]
@@ -350,6 +426,12 @@ export default function App() {
       setParticipants(prev => {
         const next = prev.filter(p => p.id !== leftId)
         participantsRef.current = next
+        return next
+      })
+      setRemoteAvatars(prev => {
+        if (!(leftId in prev)) return prev
+        const next = { ...prev }
+        delete next[leftId]
         return next
       })
       setMessages(prev => {
@@ -393,7 +475,7 @@ export default function App() {
 
   // === LEAVE ROOM ===
 
-  function leaveRoom() {
+  function leaveRoom(options = {}) {
     if (socketRef.current) {
       socketRef.current.removeAllListeners()
       socketRef.current.io?.removeAllListeners?.()
@@ -407,6 +489,8 @@ export default function App() {
     // Disconnect LiveKit and stop all local tracks
     stopLiveKit()
     setScreen('home')
+    setRoomCode('')
+    roomRef.current = null
     participantsRef.current = []
     setParticipants([])
     setActiveTab('chat')
@@ -415,7 +499,45 @@ export default function App() {
     setRemoteAvatars({})
     setStatus('Ready when you are')
     messageIdCounter = 0 // reset for fresh room
+    writeSession('faceplay_room', null)
+    if (typeof window !== 'undefined' && !options.skipPushState && window.location.pathname !== '/') {
+      window.history.pushState({}, '', '/')
+    }
   }
+
+  // Restore room on browser refresh & handle back/forward navigation
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+
+    const syncFromUrl = () => {
+      const parsed = parseRoomFromPath(window.location.pathname)
+      if (parsed.type === 'room') {
+        enterRoom(parsed.code, {
+          replaceUrl: true,
+          restoreChat: true,
+          name: readSession('faceplay_name', 'Guest')
+        })
+      } else if (parsed.type === 'invalid') {
+        setRouteError('Invalid room link. Please create a new room or enter a valid room code.')
+        setScreen('home')
+      } else if (roomRef.current) {
+        leaveRoom({ skipPushState: true })
+      }
+    }
+
+    syncFromUrl()
+    window.addEventListener('popstate', syncFromUrl)
+    return () => {
+      window.removeEventListener('popstate', syncFromUrl)
+      if (socketRef.current) {
+        socketRef.current.removeAllListeners()
+        socketRef.current.io?.removeAllListeners?.()
+        socketRef.current.disconnect()
+        socketRef.current = null
+      }
+      stopLiveKit()
+    }
+  }, [])
 
   // === CLIPBOARD ===
 
@@ -434,14 +556,14 @@ export default function App() {
   // === AVATAR STATE ===
 
   function sendAvatarState(extra = {}) {
-    if (!socketRef.current?.connected) return
+    if (!socketRef.current?.connected || !roomRef.current) return
     const data = {
-      mode: displayMode,
-      avatarId,
-      params: { ...localParams, ...extra.params },
-      handGesture,
-      handedness,
-      ...extra
+      room: roomRef.current,
+      mode: extra.mode ?? modeRef.current,
+      avatarId: extra.avatarId ?? avatarRef.current,
+      p: extra.p ?? paramsRef.current,
+      handGesture: extra.handGesture ?? handGestureRef.current,
+      handedness: extra.handedness ?? handednessRef.current
     }
     socketRef.current.emit('avatar-state', data)
   }
@@ -1115,7 +1237,7 @@ export default function App() {
       ) {
         lastSendTime = now
         sendAvatarState({
-          ...paramsRef.current,
+          p: paramsRef.current,
           handGesture: handGestureRef.current,
           handedness: handednessRef.current
         })
@@ -1176,6 +1298,12 @@ export default function App() {
         <h1>Less scrolling.<br/><span>More feeling.</span></h1>
         <p className="lead">Private rooms for your people. Real conversations, playful reactions, and little moments that make being together feel different.</p>
         <div className="entry-card">
+          {routeError && (
+            <div className="chat-error-state" style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <span>{routeError}</span>
+              <button type="button" className="secondary" style={{ padding: '4px 10px', fontSize: 11 }} onClick={() => { setRouteError(null); if (window.location.pathname !== '/') window.history.replaceState({}, '', '/') }}>Home</button>
+            </div>
+          )}
           <label>Your display name</label><input value={name} onChange={e=>setName(e.target.value)} maxLength={24} placeholder="Enter your name"/>
           <button className="primary" onClick={()=>enterRoom(makeRoomCode())}><Plus size={18}/> Create a private room</button>
           <div className="join-row"><input value={roomCode} onChange={e=>setRoomCode(e.target.value)} placeholder="Enter room code"/><button className="secondary" onClick={()=>enterRoom(roomCode)}><LogIn size={17}/> Join</button></div>
@@ -1416,8 +1544,21 @@ export default function App() {
             </div>
           )}
           {connectionState === 'connected' && liveKitError && (
-            <div className="chat-error-state">
+            <div className="chat-error-state" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
               <span>Media: {liveKitError}</span>
+              <button
+                type="button"
+                className="secondary"
+                style={{ padding: '4px 10px', fontSize: 11, flexShrink: 0 }}
+                onClick={() => startLiveKit({
+                  roomCode: roomRef.current || roomCode,
+                  participantIdentity: socketRef.current?.id || name,
+                  stream: streamRef.current,
+                  publishRawVideo: modeRef.current === 'face'
+                })}
+              >
+                Retry
+              </button>
             </div>
           )}
           {chatForm()}
