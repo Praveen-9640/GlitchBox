@@ -208,8 +208,8 @@ export const AVATARS = [
   }
 ]
 
-// Parameters: blinkL/blinkR/smile/jaw/brow in 0..1, yaw/pitch in -1..1, posX/posY in -0.5..0.5
-export const NEUTRAL = { blinkL: 0, blinkR: 0, smile: 0, jaw: 0, brow: 0, yaw: 0, pitch: 0, posX: 0, posY: 0 }
+// Parameters: blinkL/blinkR/smile/jaw/frown/wide in 0..1, brow in -0.6..1, yaw/pitch in -1..1, posX/posY in -0.5..0.5
+export const NEUTRAL = { blinkL: 0, blinkR: 0, smile: 0, jaw: 0, brow: 0, frown: 0, wide: 0, yaw: 0, pitch: 0, posX: 0, posY: 0 }
 
 export default function Avatar({ avatarId = 'kai', params = NEUTRAL }) {
   const rawId = useId()
@@ -219,20 +219,22 @@ export default function Avatar({ avatarId = 'kai', params = NEUTRAL }) {
 
   const yaw = p.yaw || 0
   const pitch = p.pitch || 0
+  const frown = p.frown || 0
+  const wide = p.wide || 0
 
-  // Mouth geometry driven by smile & jaw
+  // Mouth geometry driven by smile, frown & jaw
   const eyeY = 95
   const mouthY = 127
-  const mw = 22 + p.smile * 16
-  const lift = p.smile * 6
+  const mw = 22 + p.smile * 18 - frown * 3
+  const lift = p.smile * 9 - frown * 7
   const L = 100 - mw / 2
   const R = 100 + mw / 2
-  const upper = mouthY + 3 + p.smile * 9 - lift * 0.25
-  const lower = upper + 2 + p.jaw * 24
+  const upper = mouthY + 3 + p.smile * 11 - frown * 9 - lift * 0.25
+  const lower = upper + 2 + p.jaw * 34
   const mouthPath = `M${L} ${mouthY - lift} Q100 ${upper} ${R} ${mouthY - lift} Q100 ${lower} ${L} ${mouthY - lift}Z`
 
   const renderEye = (cx, blink) => {
-    const ry = Math.max(1.2, 9.2 * (1 - blink * 0.92))
+    const ry = Math.max(1.2, (9.2 + wide * 3.8) * (1 - blink * 0.92))
     const px = cx + yaw * 3.5
     const py = eyeY + pitch * 2.5
     return (
@@ -250,11 +252,12 @@ export default function Avatar({ avatarId = 'kai', params = NEUTRAL }) {
   }
 
   const renderBrow = (cx, dir) => {
-    const y = 78 - p.brow * 8
+    const y = 78 - p.brow * 11 + frown * 4
+    const tilt = dir * (p.brow * 2.5 - frown * 4.5)
     return (
       <path
         key={`brow-${cx}`}
-        d={`M${cx - 11} ${y + dir * p.brow * 2.5} Q${cx} ${y - 4 - p.brow * 2.5} ${cx + 11} ${y - dir * p.brow * 2.5}`}
+        d={`M${cx - 11} ${y + tilt} Q${cx} ${y - 4 - p.brow * 3 + frown * 2} ${cx + 11} ${y - tilt}`}
         stroke={a.hair}
         strokeWidth="3.6"
         strokeLinecap="round"

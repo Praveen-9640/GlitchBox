@@ -4,7 +4,7 @@ export const AVATAR_IDS = [
   'soren', 'nia', 'axel', 'luna', 'dev', 'chloe'
 ]
 const MODES = new Set(['face', 'avatar'])
-const FX_TYPES = new Set(['smile', 'surprised', 'blink'])
+const FX_TYPES = new Set(['smile', 'surprised', 'angry', 'sad', 'laughing', 'confused', 'blink'])
 const num = (n, lo, hi) => {
   n = Number(n)
   if (!Number.isFinite(n)) n = 0
@@ -24,7 +24,9 @@ export function sanitizeAvatarState(d) {
       blinkR: num(p.blinkR, 0, 1),
       smile: num(p.smile, 0, 1),
       jaw: num(p.jaw, 0, 1),
-      brow: num(p.brow, 0, 1),
+      brow: num(p.brow, -0.6, 1),
+      frown: num(p.frown, 0, 1),
+      wide: num(p.wide, 0, 1),
       yaw: num(p.yaw, -1, 1),
       pitch: num(p.pitch, -1, 1),
       posX: num(p.posX, -0.5, 0.5),

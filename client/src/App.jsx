@@ -728,13 +728,16 @@ export default function App() {
     }
   }, [avatarPickerOpen])
 
+  const analysisLoadingRef = useRef(false)
   async function enableAnalysis(overrideStream) {
+    if (analysisLoadingRef.current || analysisRef.current) return
     const activeStream = overrideStream || streamRef.current
     if (!activeStream || (!cameraOn && !overrideStream)) {
       setStatus('Turn on your camera first')
       return
     }
 
+    analysisLoadingRef.current = true
     try {
       setStatus('Loading face and hand tracking…')
 
@@ -821,6 +824,8 @@ export default function App() {
 
       setAnalysisOn(false)
       setStatus('Tracking failed to load. Check your internet connection.')
+    } finally {
+      analysisLoadingRef.current = false
     }
   }
 
@@ -1042,17 +1047,23 @@ export default function App() {
               blinkL: score('eyeBlinkLeft'),
               blinkR: score('eyeBlinkRight'),
               smile: clamp(
-                (score('mouthSmileLeft') + score('mouthSmileRight')) / 1.4,
+                (score('mouthSmileLeft') + score('mouthSmileRight')) / 1.1,
                 0, 1
               ),
-              jaw: clamp(score('jawOpen') / 0.7, 0, 1),
+              jaw: clamp(score('jawOpen') / 0.55, 0, 1),
               brow: clamp(
                 Math.max(
                   score('browInnerUp'),
                   (score('browOuterUpLeft') + score('browOuterUpRight')) / 2
-                ) / 0.7,
+                ) / 0.55 - (score('browDownLeft') + score('browDownRight')) * 0.35,
+                -0.6, 1
+              ),
+              frown: clamp(
+                (score('mouthFrownLeft') + score('mouthFrownRight')) / 0.8 +
+                (score('browDownLeft') + score('browDownRight')) * 0.25,
                 0, 1
               ),
+              wide: clamp((score('eyeWideLeft') + score('eyeWideRight')) / 0.9, 0, 1),
               yaw,
               pitch,
               posX,
@@ -1064,9 +1075,11 @@ export default function App() {
             const next = {
               blinkL: (previous.blinkL ?? 0) + (target.blinkL - (previous.blinkL ?? 0)) * 0.8,
               blinkR: (previous.blinkR ?? 0) + (target.blinkR - (previous.blinkR ?? 0)) * 0.8,
-              smile: (previous.smile ?? 0) + (target.smile - (previous.smile ?? 0)) * 0.35,
-              jaw: (previous.jaw ?? 0) + (target.jaw - (previous.jaw ?? 0)) * 0.35,
-              brow: (previous.brow ?? 0) + (target.brow - (previous.brow ?? 0)) * 0.35,
+              smile: (previous.smile ?? 0) + (target.smile - (previous.smile ?? 0)) * 0.38,
+              jaw: (previous.jaw ?? 0) + (target.jaw - (previous.jaw ?? 0)) * 0.4,
+              brow: (previous.brow ?? 0) + (target.brow - (previous.brow ?? 0)) * 0.38,
+              frown: (previous.frown ?? 0) + (target.frown - (previous.frown ?? 0)) * 0.35,
+              wide: (previous.wide ?? 0) + (target.wide - (previous.wide ?? 0)) * 0.4,
               yaw: (previous.yaw ?? 0) + (target.yaw - (previous.yaw ?? 0)) * 0.35,
               pitch: (previous.pitch ?? 0) + (target.pitch - (previous.pitch ?? 0)) * 0.35,
               posX: (previous.posX ?? 0) + (target.posX - (previous.posX ?? 0)) * 0.2,
@@ -1142,17 +1155,17 @@ export default function App() {
               if (expression && canReact) {
                 lastReactionRef.current.expression = now
 
-                const data = {
+                const reactionData = {
                   type: expression,
                   emoji: reactions[expression].emoji,
                   name,
                   room: roomRef.current
                 }
 
-                setReaction({ ...data, id: now })
+                setReaction({ ...reactionData, id: now })
                 triggerFx(expression)
 
-                socketRef.current?.emit('reaction', data)
+                socketRef.current?.emit('reaction', reactionData)
 
                 clearTimeout(reactionTimerRef.current)
                 reactionTimerRef.current = setTimeout(() => setReaction(null), 2300)
