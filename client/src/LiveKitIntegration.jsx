@@ -165,20 +165,24 @@ export function useLiveKit(roomCode, name, socketRef) {
         setDemoMode(false)
       }
 
-      // Reuse existing stream if provided; otherwise request audio (and video if available)
+      // Reuse existing stream if provided; otherwise request HD audio/video with fallback
       let stream = existingStream || null
       if (!stream) {
         try {
           stream = await navigator.mediaDevices.getUserMedia({
-            video: true,
-            audio: true
+            video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } },
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
           })
         } catch (mediaErr) {
-          // Fall back to audio-only if camera isn't available yet
           try {
-            stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+            stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true })
           } catch {
-            stream = null
+            // Fall back to audio-only if camera isn't available yet
+            try {
+              stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+            } catch {
+              stream = null
+            }
           }
         }
       }
@@ -231,6 +235,11 @@ export function useLiveKit(roomCode, name, socketRef) {
       // Set up event handlers BEFORE connecting
       room.on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
         console.log('Track subscribed:', track.kind, 'from', participant.identity)
+        if (track.kind === 'video' && typeof publication?.setVideoQuality === 'function' && LiveKit.VideoQuality) {
+          try {
+            publication.setVideoQuality(LiveKit.VideoQuality.HIGH)
+          } catch {}
+        }
         const trackSid = publication.trackSid
         remoteTracksRef.current.set(trackSid, {
           track,
@@ -338,6 +347,12 @@ export function useLiveKit(roomCode, name, socketRef) {
             const videoPublication = await room.localParticipant.publishTrack(videoTrack, {
               name: 'camera',
               source: Track.Source.Camera,
+              simulcast: true,
+              degradationPreference: 'maintain-resolution',
+              videoEncoding: {
+                maxBitrate: 1_500_000,
+                maxFramerate: 30
+              }
             })
             localTracksRef.current.set('camera', { track: videoTrack, publication: videoPublication })
           }
@@ -489,9 +504,15 @@ export function useLiveKit(roomCode, name, socketRef) {
           await room.localParticipant.unpublishTrack(existing.track).catch(() => {})
           localTracksRef.current.delete('camera')
         }
+        const isCanvasTrack = typeof videoTrack.label === 'string' && videoTrack.label.toLowerCase().includes('canvas')
         const videoPublication = await room.localParticipant.publishTrack(videoTrack, {
           name: 'camera',
           source: LiveKit?.Track?.Source?.Camera,
+          simulcast: !isCanvasTrack,
+          degradationPreference: 'maintain-resolution',
+          videoEncoding: isCanvasTrack
+            ? { maxBitrate: 800_000, maxFramerate: 15 }
+            : { maxBitrate: 1_500_000, maxFramerate: 30 }
         })
         localTracksRef.current.set('camera', { track: videoTrack, publication: videoPublication })
       } else if (!enabled && existing?.track) {

@@ -46,7 +46,7 @@ function makeMessageId() {
 // Observes each participant video tile via ResizeObserver so avatars adapt
 // smoothly to tile size changes (e.g. when more participants join/leave),
 // keeping layout sizing completely separate from face-tracking scale.
-function useTileAvatarSize(tileRef) {
+function useTileAvatarSize(tileRef, watchKey = null) {
   const [size, setSize] = useState({ width: 260, height: 286 })
 
   useEffect(() => {
@@ -80,7 +80,7 @@ function useTileAvatarSize(tileRef) {
     })
     observer.observe(el)
     return () => observer.disconnect()
-  }, [tileRef])
+  }, [tileRef, watchKey])
 
   return size
 }
@@ -228,7 +228,7 @@ export default function App() {
   const chatRef = useRef(null)
   const socketRef = useRef(null)
   const roomRef = useRef(null)
-  const localAvatarSize = useTileAvatarSize(localTileRef)
+  const localAvatarSize = useTileAvatarSize(localTileRef, screen)
 
   // LiveKit integration
   const {
@@ -251,9 +251,16 @@ export default function App() {
   const nameRef = useRef(name)
   nameRef.current = name
   const avatarPickerRef = useRef(null)
-  const effectsRef = useRef(true)
-  const sensRef = useRef(1)
+  const effectsRef = useRef(effectsOn)
+  effectsRef.current = effectsOn
+  const sensRef = useRef(sensitivity)
+  sensRef.current = sensitivity
+  const interactiveModeRef = useRef(mode)
+  interactiveModeRef.current = mode
+  const analysisRef = useRef(analysisOn)
+  analysisRef.current = analysisOn
   const fxTimerRef = useRef(null)
+  const reactionTimerRef = useRef(null)
   const streamRef = useRef(null)
   const livekitLocalTracksRef = useRef(new Map()) // trackKind -> { track, enabled }
   const analyserRef = useRef(null)
@@ -585,9 +592,18 @@ export default function App() {
     let stream
     try {
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true })
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } },
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+        })
       } catch (err) {
-        if (err?.name === 'NotAllowedError' || err?.name === 'NotFoundError' || err?.name === 'OverconstrainedError') {
+        if (err?.name === 'OverconstrainedError') {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true })
+          } catch {
+            stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false })
+          }
+        } else if (err?.name === 'NotAllowedError' || err?.name === 'NotFoundError') {
           stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false })
         } else throw err
       }
@@ -612,6 +628,9 @@ export default function App() {
     setStatus('Camera is on')
     if (modeRef.current === 'face') {
       syncCameraStream(stream, true)
+    }
+    if ((modeRef.current === 'avatar' || interactiveModeRef.current === 'interactive') && !analysisRef.current) {
+      enableAnalysis(stream)
     }
   }
 
@@ -709,8 +728,9 @@ export default function App() {
     }
   }, [avatarPickerOpen])
 
-  async function enableAnalysis() {
-    if (!cameraOn || !streamRef.current) {
+  async function enableAnalysis(overrideStream) {
+    const activeStream = overrideStream || streamRef.current
+    if (!activeStream || (!cameraOn && !overrideStream)) {
       setStatus('Turn on your camera first')
       return
     }
@@ -1134,7 +1154,8 @@ export default function App() {
 
                 socketRef.current?.emit('reaction', data)
 
-                setTimeout(() => setReaction(null), 2300)
+                clearTimeout(reactionTimerRef.current)
+                reactionTimerRef.current = setTimeout(() => setReaction(null), 2300)
               }
             }
           }
