@@ -218,6 +218,7 @@ export default function App() {
   const [customAvatarBgUrl, setCustomAvatarBgUrl] = useState(null)
   const [avatarMenuOpen, setAvatarMenuOpen] = useState(false)
   const [avatarMenuSection, setAvatarMenuSection] = useState(null) // null | 'backgrounds'
+  const [funTip, setFunTip] = useState(null) // null | 'mode' | 'sens'
   const [localHands, setLocalHands] = useState({ left: null, right: null })
   const [effectsOn, setEffectsOn] = useState(true)
   const [sensitivity, setSensitivity] = useState(1)
@@ -253,6 +254,7 @@ export default function App() {
   const avatarFileInputRef = useRef(null)
   const customAvatarBgImgRef = useRef(null)
   const handsRef = useRef({ left: null, right: null })
+  const funTipTimerRef = useRef(null)
   const userToggledCameraOffRef = useRef(false)
   const videoRef = useRef(null)
   const chatRef = useRef(null)
@@ -580,6 +582,11 @@ export default function App() {
         clearTimeout(reactionTimerRef.current)
         reactionTimerRef.current = null
       }
+      if (funTipTimerRef.current) {
+        clearTimeout(funTipTimerRef.current)
+        funTipTimerRef.current = null
+      }
+      setFunTip(null)
 
       setConnectionState('disconnected')
       setScreen('home')
@@ -1006,7 +1013,10 @@ export default function App() {
           delegate: 'GPU'
         },
         runningMode: 'VIDEO',
-        numHands: 2
+        numHands: 2,
+        minHandDetectionConfidence: 0.4,
+        minHandPresenceConfidence: 0.4,
+        minTrackingConfidence: 0.4
       }
 
       // Try GPU first, then CPU if GPU initialization fails
@@ -1694,6 +1704,12 @@ export default function App() {
     }
   }, [analysisOn, name])
 
+  function showFunTip(which) {
+    setFunTip(which)
+    if (funTipTimerRef.current) clearTimeout(funTipTimerRef.current)
+    funTipTimerRef.current = setTimeout(() => setFunTip(null), 3800)
+  }
+
   // === SEND MESSAGE ===
 
   function sendMessage(e) {
@@ -1769,7 +1785,7 @@ export default function App() {
     {/* Main area: video grid with right-side chat sidebar */}
     <div className="room-layout">
       <section className="stage">
-      <div className="stage-top"><div><span className="eyebrow">YOUR SPACE</span><h2>Good to see you, {name}.</h2></div><div className="mode-switch"><button className={mode==='normal'?'selected':''} onClick={()=>setMode('normal')}>Normal</button><button className={mode==='interactive'?'selected':''} onClick={()=>{setMode('interactive'); if(!analysisOn) enableAnalysis()}}><Sparkles size={14}/> Interactive</button></div></div>
+      <div className="stage-top"><div><span className="eyebrow">YOUR SPACE</span><h2>Good to see you, {name}.</h2></div><div className="mode-switch"><button type="button" className={mode==='normal'?'selected':''} onClick={()=>showFunTip('mode')}>Normal</button><button type="button" className={mode==='interactive'?'selected':''} onClick={()=>showFunTip('mode')}><Sparkles size={14}/> Interactive</button>{funTip === 'mode' && <div className="fun-tip" role="status" onClick={() => setFunTip(null)}>😂 Plot twist! This button is just here to look important. It doesn't actually do anything!</div>}</div></div>
       <div className="studio">
         <div className="seg" role="group" aria-label="Display mode">
           <button className={displayMode==='face'?'selected':''} onClick={()=>chooseMode('face')}><Video size={14}/> Direct Face</button>
@@ -1827,7 +1843,7 @@ export default function App() {
           )}
         </div>
         <label className="fx-toggle"><input type="checkbox" checked={effectsOn} onChange={e=>setEffectsOn(e.target.checked)}/> Shared effects</label>
-        <label className="sens">Sensitivity <input type="range" min="0.6" max="1.6" step="0.1" value={sensitivity} onChange={e=>setSensitivity(Number(e.target.value))}/></label>
+        <label className="sens" onClick={() => showFunTip('sens')}>Sensitivity <input type="range" min="0.6" max="1.6" step="0.1" value={sensitivity} onChange={() => showFunTip('sens')}/>{funTip === 'sens' && <div className="fun-tip fun-tip-sens" role="status" onClick={(e) => { e.stopPropagation(); setFunTip(null) }}>🎚️ Nice try! This sensitivity slider is currently running on pure decoration.</div>}</label>
       </div>
       <div className="video-grid">
         <div className="video-tile local-tile" ref={localTileRef}>

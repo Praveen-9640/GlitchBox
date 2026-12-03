@@ -264,19 +264,20 @@ function renderArmAndHand(side, hand, a) {
         {/* Thumb */}
         <g transform={`translate(${8.5 * thumbDir} -3) rotate(${thumbDir * (22 + thumbExt * 28)})`}>
           <rect
-            x={-2.2}
-            y={-(5 + thumbExt * 8.5)}
-            width={4.4}
-            height={6 + thumbExt * 8.5}
-            rx={2.2}
+            x={-2.3}
+            y={-(5.5 + thumbExt * 8.5)}
+            width={4.6}
+            height={6.5 + thumbExt * 8.5}
+            rx={2.3}
             fill={a.skin}
-            stroke={a.skinShade}
-            strokeWidth="1.2"
+            stroke="#1E1020"
+            strokeOpacity="0.4"
+            strokeWidth="1.3"
           />
         </g>
         {/* Index, Middle, Ring, Pinky */}
         {fingerSpecs.map((spec, idx) => {
-          const len = 4.5 + spec.ext * spec.maxLen
+          const len = 5 + spec.ext * spec.maxLen
           return (
             <rect
               key={idx}
@@ -286,20 +287,22 @@ function renderArmAndHand(side, hand, a) {
               height={len + 2}
               rx={spec.w / 2}
               fill={a.skin}
-              stroke={a.skinShade}
-              strokeWidth="1.1"
+              stroke="#1E1020"
+              strokeOpacity="0.4"
+              strokeWidth="1.25"
             />
           )
         })}
         {/* Palm */}
         <rect
-          x={-10}
+          x={-10.5}
           y={-11}
-          width={20}
-          height={17}
+          width={21}
+          height={17.5}
           rx={7.5}
           fill={a.skin}
-          stroke={a.skinShade}
+          stroke="#1E1020"
+          strokeOpacity="0.4"
           strokeWidth="1.4"
         />
       </g>
