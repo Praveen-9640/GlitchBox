@@ -9,6 +9,16 @@ export const BACKGROUND_OPTIONS = [
   { id: 'beach', label: 'Beach' },
 ]
 
+export const AVATAR_BACKGROUND_OPTIONS = [
+  { id: 'none', label: 'Original / Default' },
+  { id: 'blur', label: 'Background Blur' },
+  { id: 'office', label: 'Office' },
+  { id: 'library', label: 'Library' },
+  { id: 'cafe', label: 'Cafe' },
+  { id: 'beach', label: 'Beach' },
+  { id: 'custom', label: 'Custom BG' },
+]
+
 export const FILTER_OPTIONS = [
   { id: 'normal', label: 'Normal', css: 'none' },
   { id: 'warm', label: 'Warm', css: 'sepia(0.28) saturate(1.35) brightness(1.04)' },
@@ -354,6 +364,33 @@ export function createCameraEffectProcessor() {
     }
   }
 
+  function renderAvatarBackground(outCtx, bgId, w, h, video, customImg) {
+    if (!outCtx || w <= 0 || h <= 0) return
+    if (bgId === 'custom' && customImg && customImg.naturalWidth > 0) {
+      const iw = customImg.naturalWidth
+      const ih = customImg.naturalHeight
+      const scale = Math.max(w / iw, h / ih)
+      const dw = iw * scale
+      const dh = ih * scale
+      outCtx.drawImage(customImg, (w - dw) / 2, (h - dh) / 2, dw, dh)
+      return
+    }
+    if (bgId === 'blur' && video && video.readyState >= 2) {
+      outCtx.save()
+      outCtx.filter = 'blur(16px)'
+      outCtx.drawImage(video, 0, 0, w, h)
+      outCtx.restore()
+      return
+    }
+    if (bgId === 'office' || bgId === 'library' || bgId === 'cafe' || bgId === 'beach') {
+      const scene = getCachedScene(bgId, w, h)
+      outCtx.drawImage(scene, 0, 0, w, h)
+      return
+    }
+    outCtx.fillStyle = '#170F16'
+    outCtx.fillRect(0, 0, w, h)
+  }
+
   function close() {
     closed = true
     try {
@@ -367,6 +404,7 @@ export function createCameraEffectProcessor() {
   return {
     ensureSegmenter,
     renderFrame,
+    renderAvatarBackground,
     close,
   }
 }

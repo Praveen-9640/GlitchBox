@@ -10,7 +10,8 @@ import {
 import HandRenderer from './HandRenderer'
 import { getBackendUrl } from './config'
 import { Copy, Send, Sparkles, MessageCircle, Mic, MicOff, Plus, LogIn, ShieldCheck, Smile, Users, Video, VideoOff, MoreVertical, Check } from 'lucide-react'
-import { BACKGROUND_OPTIONS, FILTER_OPTIONS, createCameraEffectProcessor } from './cameraEffects.js'
+import { BACKGROUND_OPTIONS, AVATAR_BACKGROUND_OPTIONS, FILTER_OPTIONS, createCameraEffectProcessor } from './cameraEffects.js'
+import { mapHandsToAvatarSlots, smoothHandPose } from './handPose.js'
 
 // Socket.IO signaling server URL resolved safely for local dev vs production
 const SERVER = getBackendUrl()
@@ -97,11 +98,12 @@ function RemoteVideoTile({ p, stream, audioStream, avatar, cameraState }) {
   const avatarSize = useTileAvatarSize(tileRef)
 
   const showAvatar = avatar?.mode === 'avatar'
+  const useStreamForAvatar = showAvatar && Boolean(avatar?.bg && avatar.bg !== 'none' && stream)
 
   useEffect(() => {
     const video = videoRef.current
     if (!video) return
-    if (stream && !showAvatar) {
+    if (stream && (!showAvatar || useStreamForAvatar)) {
       if (video.srcObject !== stream.stream) {
         video.srcObject = stream.stream
       }
@@ -109,7 +111,7 @@ function RemoteVideoTile({ p, stream, audioStream, avatar, cameraState }) {
     } else {
       video.srcObject = null
     }
-  }, [stream, showAvatar])
+  }, [stream, showAvatar, useStreamForAvatar])
 
   useEffect(() => {
     const audio = audioRef.current
@@ -129,7 +131,9 @@ function RemoteVideoTile({ p, stream, audioStream, avatar, cameraState }) {
   return (
     <div className="video-tile remote-tile" ref={tileRef}>
       {audioStream && <audio ref={audioRef} autoPlay playsInline />}
-      {showAvatar ? (
+      {useStreamForAvatar ? (
+        <video ref={videoRef} className="remote-video" autoPlay playsInline muted />
+      ) : showAvatar ? (
         <div className="avatar-stage">
           <div
             className="avatar-framing-box"
@@ -139,7 +143,7 @@ function RemoteVideoTile({ p, stream, audioStream, avatar, cameraState }) {
               transform: `translate3d(${posX * 14}%, ${posY * 10}%, 0)`
             }}
           >
-            <Avatar avatarId={avatar.avatarId} params={{ ...remoteParams, yaw: avatar.yaw ?? remoteParams.yaw ?? 0, pitch: avatar.pitch ?? remoteParams.pitch ?? 0 }} />
+            <Avatar avatarId={avatar.avatarId} params={{ ...remoteParams, yaw: avatar.yaw ?? remoteParams.yaw ?? 0, pitch: avatar.pitch ?? remoteParams.pitch ?? 0 }} hands={avatar?.hands} />
           </div>
         </div>
       ) : stream ? (
@@ -209,6 +213,11 @@ export default function App() {
   const [filterEffect, setFilterEffect] = useState('normal')
   const [videoMenuOpen, setVideoMenuOpen] = useState(false)
   const [videoMenuSection, setVideoMenuSection] = useState(null) // null | 'backgrounds' | 'filters'
+  const [avatarBg, setAvatarBg] = useState('none')
+  const [customAvatarBgUrl, setCustomAvatarBgUrl] = useState(null)
+  const [avatarMenuOpen, setAvatarMenuOpen] = useState(false)
+  const [avatarMenuSection, setAvatarMenuSection] = useState(null) // null | 'backgrounds'
+  const [localHands, setLocalHands] = useState({ left: null, right: null })
   const [effectsOn, setEffectsOn] = useState(true)
   const [sensitivity, setSensitivity] = useState(1)
   const [localParams, setLocalParams] = useState(NEUTRAL)
@@ -236,6 +245,11 @@ export default function App() {
   const fxProcessorRef = useRef(null)
   const processedStreamRef = useRef(null)
   const videoMenuRef = useRef(null)
+  const avatarBgCanvasRef = useRef(null)
+  const avatarMenuRef = useRef(null)
+  const avatarFileInputRef = useRef(null)
+  const customAvatarBgImgRef = useRef(null)
+  const handsRef = useRef({ left: null, right: null })
   const userToggledCameraOffRef = useRef(false)
   const videoRef = useRef(null)
   const chatRef = useRef(null)
@@ -278,6 +292,8 @@ export default function App() {
   bgEffectRef.current = bgEffect
   const filterEffectRef = useRef(filterEffect)
   filterEffectRef.current = filterEffect
+  const avatarBgRef = useRef(avatarBg)
+  avatarBgRef.current = avatarBg
   const hasCameraEffect = displayMode === 'face' && cameraOn && (bgEffect !== 'none' || filterEffect !== 'normal')
   const fxTimerRef = useRef(null)
   const reactionTimerRef = useRef(null)
@@ -470,7 +486,10 @@ export default function App() {
 
     // --- Avatar state ---
     socket.on('avatar-state', d => {
-      setRemoteAvatars(prev => ({ ...prev, [d.id]: { mode: d.mode, avatarId: d.avatarId, p: d.p } }))
+      setRemoteAvatars(prev => ({
+        ...prev,
+        [d.id]: { mode: d.mode, avatarId: d.avatarId, bg: d.bg, p: d.p, hands: d.hands }
+      }))
     })
 
     // --- Chat message ---
@@ -569,8 +588,18 @@ export default function App() {
       setAvatarPickerOpen(false)
       setVideoMenuOpen(false)
       setVideoMenuSection(null)
+      setAvatarMenuOpen(false)
+      setAvatarMenuSection(null)
       setBgEffect('none')
       setFilterEffect('normal')
+      setAvatarBg('none')
+      if (customAvatarBgUrl) {
+        URL.revokeObjectURL(customAvatarBgUrl)
+        setCustomAvatarBgUrl(null)
+      }
+      customAvatarBgImgRef.current = null
+      handsRef.current = { left: null, right: null }
+      setLocalHands({ left: null, right: null })
       userToggledCameraOffRef.current = false
       setMessages([])
       setRemoteAvatars({})
@@ -651,7 +680,9 @@ export default function App() {
       room: roomRef.current,
       mode: extra.mode ?? modeRef.current,
       avatarId: extra.avatarId ?? avatarRef.current,
+      bg: extra.bg ?? avatarBgRef.current,
       p: extra.p ?? paramsRef.current,
+      hands: extra.hands ?? handsRef.current,
       handGesture: extra.handGesture ?? handGestureRef.current,
       handedness: extra.handedness ?? handednessRef.current
     }
@@ -793,6 +824,8 @@ export default function App() {
     sendAvatarState({ mode: m })
     if (m === 'face') {
       setAvatarPickerOpen(false)
+      setAvatarMenuOpen(false)
+      setAvatarMenuSection(null)
     } else if (m === 'avatar') {
       setVideoMenuOpen(false)
       setVideoMenuSection(null)
@@ -822,6 +855,54 @@ export default function App() {
       document.removeEventListener('keydown', handleEsc)
     }
   }, [videoMenuOpen])
+
+  useEffect(() => {
+    if (!avatarMenuOpen) return
+    const handleOutside = (e) => {
+      if (avatarMenuRef.current && !avatarMenuRef.current.contains(e.target)) {
+        setAvatarMenuOpen(false)
+        setAvatarMenuSection(null)
+      }
+    }
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') {
+        setAvatarMenuOpen(false)
+        setAvatarMenuSection(null)
+      }
+    }
+    document.addEventListener('mousedown', handleOutside)
+    document.addEventListener('keydown', handleEsc)
+    return () => {
+      document.removeEventListener('mousedown', handleOutside)
+      document.removeEventListener('keydown', handleEsc)
+    }
+  }, [avatarMenuOpen])
+
+  function handleCustomAvatarBgFile(e) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    const okTypes = ['image/jpeg', 'image/png', 'image/webp']
+    if (!okTypes.includes(file.type) && !/\.(jpe?g|png|webp)$/i.test(file.name)) {
+      setStatus('Please select a JPG, JPEG, PNG, or WEBP image')
+      return
+    }
+    const nextUrl = URL.createObjectURL(file)
+    const img = new Image()
+    img.onload = () => {
+      if (customAvatarBgUrl) URL.revokeObjectURL(customAvatarBgUrl)
+      customAvatarBgImgRef.current = img
+      setCustomAvatarBgUrl(nextUrl)
+      setAvatarBg('custom')
+      setAvatarMenuOpen(false)
+      setAvatarMenuSection(null)
+    }
+    img.onerror = () => {
+      URL.revokeObjectURL(nextUrl)
+      setStatus('Could not load selected image')
+    }
+    img.src = nextUrl
+  }
 
   // Sync local camera state with LiveKit's initial localStream so joining users immediately show Camera ON
   useEffect(() => {
@@ -1020,7 +1101,50 @@ export default function App() {
 
   // === MODE / AVATAR CHANGES ===
 
-  useEffect(() => { sendAvatarState() }, [displayMode, avatarId])
+  useEffect(() => { sendAvatarState() }, [displayMode, avatarId, avatarBg])
+
+  // Render local Living Avatar background canvas behind the SVG avatar
+  useEffect(() => {
+    if (screen !== 'room' || displayMode !== 'avatar' || avatarBg === 'none') return
+    const canvas = avatarBgCanvasRef.current
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    if (!fxProcessorRef.current) {
+      fxProcessorRef.current = createCameraEffectProcessor()
+    }
+    const processor = fxProcessorRef.current
+
+    const syncSizeAndDraw = () => {
+      const rect = localTileRef.current?.getBoundingClientRect()
+      const w = Math.max(2, Math.round(rect?.width || 640))
+      const h = Math.max(2, Math.round(rect?.height || 480))
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w
+        canvas.height = h
+      }
+      processor.renderAvatarBackground(ctx, avatarBgRef.current, w, h, videoRef.current, customAvatarBgImgRef.current)
+    }
+
+    syncSizeAndDraw()
+    if (avatarBg !== 'blur') return
+
+    let rafId = null
+    let cancelled = false
+    let lastDraw = 0
+    const tick = (now) => {
+      if (cancelled) return
+      rafId = requestAnimationFrame(tick)
+      if (now - lastDraw < 66) return
+      lastDraw = now
+      syncSizeAndDraw()
+    }
+    rafId = requestAnimationFrame(tick)
+    return () => {
+      cancelled = true
+      if (rafId !== null) cancelAnimationFrame(rafId)
+    }
+  }, [screen, displayMode, avatarBg, customAvatarBgUrl, cameraOn])
 
   // Real-time camera background & filter processing in Direct Face mode
   useEffect(() => {
@@ -1133,8 +1257,17 @@ export default function App() {
 
       img.onload = () => {
         if (!stopped) {
-          ctx.fillStyle = '#170F16'
-          ctx.fillRect(0, 0, canvas.width, canvas.height)
+          if (!fxProcessorRef.current) {
+            fxProcessorRef.current = createCameraEffectProcessor()
+          }
+          fxProcessorRef.current.renderAvatarBackground(
+            ctx,
+            avatarBgRef.current,
+            canvas.width,
+            canvas.height,
+            videoRef.current,
+            customAvatarBgImgRef.current
+          )
           const drawH = Math.round(canvas.height * 0.86)
           const drawW = Math.round(drawH * (200 / 220))
           const posX = clamp(paramsRef.current.posX || 0, -0.5, 0.5)
@@ -1221,7 +1354,7 @@ export default function App() {
         !shouldRunFace &&
         handDetector &&
         videoTime !== lastHandVideoTime &&
-        timestamp - lastHandTime >= 85
+        timestamp - lastHandTime >= 65
       )
 
       if (!shouldRunFace && !shouldRunHand) {
@@ -1408,6 +1541,7 @@ export default function App() {
         let detectedGesture = null
         let detectedHandCount = 0
         let detectedHandedness = handednessRef.current
+        let nextHands = { left: null, right: null }
 
         try {
           const handResult = handDetector.detectForVideo(video, timestamp)
@@ -1415,6 +1549,11 @@ export default function App() {
 
           const handednessList = handResult.handedness || []
           detectedHandCount = hands.length
+          const mappedHands = mapHandsToAvatarSlots(hands, handednessList)
+          nextHands = {
+            left: smoothHandPose(handsRef.current.left, mappedHands.left),
+            right: smoothHandPose(handsRef.current.right, mappedHands.right)
+          }
 
           const gestures = []
           for (let index = 0; index < hands.length; index++) {
@@ -1477,6 +1616,8 @@ export default function App() {
         }
         if (detectedHandCount > 0) {
           hadHandsRef.current = true
+          handsRef.current = nextHands
+          setLocalHands(nextHands)
           setHandLandmarks(hands)
           if (detectedHandedness !== handednessRef.current) {
             handednessRef.current = detectedHandedness
@@ -1484,6 +1625,8 @@ export default function App() {
           }
         } else if (hadHandsRef.current) {
           hadHandsRef.current = false
+          handsRef.current = { left: null, right: null }
+          setLocalHands({ left: null, right: null })
           setHandLandmarks([])
         }
       }
@@ -1496,6 +1639,8 @@ export default function App() {
         lastSendTime = now
         sendAvatarState({
           p: paramsRef.current,
+          bg: avatarBgRef.current,
+          hands: handsRef.current,
           handGesture: handGestureRef.current,
           handedness: handednessRef.current
         })
@@ -1729,6 +1874,92 @@ export default function App() {
               )}
             </div>
           )}
+          {displayMode==='avatar' && (
+            <>
+              <canvas ref={avatarBgCanvasRef} className={avatarBg !== 'none' ? 'avatar-bg-canvas' : 'avatar-bg-canvas is-hidden'} />
+              <input
+                ref={avatarFileInputRef}
+                type="file"
+                accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                style={{ display: 'none' }}
+                onChange={handleCustomAvatarBgFile}
+              />
+              <div className="tile-menu-wrap" ref={avatarMenuRef}>
+                <button
+                  type="button"
+                  className="tile-menu-btn"
+                  aria-label="Avatar backgrounds"
+                  aria-expanded={avatarMenuOpen}
+                  onClick={() => {
+                    setAvatarMenuOpen((o) => !o)
+                    setAvatarMenuSection(null)
+                  }}
+                >
+                  <MoreVertical size={16} />
+                </button>
+                {avatarMenuOpen && (
+                  <div className="tile-menu-dropdown" role="menu">
+                    {avatarMenuSection === null && (
+                      <>
+                        <button type="button" className="tile-menu-item" onClick={() => setAvatarMenuSection('backgrounds')}>
+                          <span>Backgrounds</span>
+                          <span className="tile-menu-val">{AVATAR_BACKGROUND_OPTIONS.find(b => b.id === avatarBg)?.label || 'Original'}</span>
+                        </button>
+                        {avatarBg !== 'none' && (
+                          <button
+                            type="button"
+                            className="tile-menu-item"
+                            onClick={() => {
+                              setAvatarBg('none')
+                              setAvatarMenuOpen(false)
+                              setAvatarMenuSection(null)
+                            }}
+                          >
+                            <span>Restore default</span>
+                          </button>
+                        )}
+                      </>
+                    )}
+                    {avatarMenuSection === 'backgrounds' && (
+                      <>
+                        <button type="button" className="tile-menu-back" onClick={() => setAvatarMenuSection(null)}>
+                          ← Backgrounds
+                        </button>
+                        {AVATAR_BACKGROUND_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            className={`tile-menu-item ${avatarBg === opt.id ? 'active' : ''}`}
+                            onClick={() => {
+                              if (opt.id === 'custom') {
+                                avatarFileInputRef.current?.click()
+                              } else {
+                                setAvatarBg(opt.id)
+                                setAvatarMenuOpen(false)
+                                setAvatarMenuSection(null)
+                              }
+                            }}
+                          >
+                            <span>{opt.label}</span>
+                            {avatarBg === opt.id && <Check size={14} />}
+                          </button>
+                        ))}
+                        {customAvatarBgUrl && (
+                          <button
+                            type="button"
+                            className="tile-menu-item"
+                            onClick={() => avatarFileInputRef.current?.click()}
+                          >
+                            <span>Change custom image…</span>
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
           {displayMode==='avatar' ? (
             <div className="avatar-stage">
               <div
@@ -1740,7 +1971,7 @@ export default function App() {
                   transform: `translate3d(${clamp(localParams.posX || 0, -0.5, 0.5) * 14}%, ${clamp(localParams.posY || 0, -0.35, 0.35) * 10}%, 0)`
                 }}
               >
-                <Avatar avatarId={avatarId} params={localParams}/>
+                <Avatar avatarId={avatarId} params={localParams} hands={localHands}/>
               </div>
               {!analysisOn && <span className="avatar-hint">{cameraOn ? 'Enable reactions to animate' : 'Camera off'}</span>}
             </div>
@@ -1769,7 +2000,8 @@ export default function App() {
   return <RemoteVideoTile key={p.id} p={p} stream={remoteVideoStream} audioStream={remoteAudioStream} avatar={avatar} cameraState={camState} />
 })}
         {fx && <div className={`fx-layer fx-${fx.type}`} key={fx.id} aria-hidden="true">{fx.type==='smile' && Array.from({length:18},(_,i)=><i key={i} style={{'--x':`${(i*37)%100}%`,'--d':`${(i%6)*0.18}s`,'--s':`${6+(i%4)*3}px`}}/>)}{fx.type==='surprised' && <><b/><b/><b/></>}{fx.type==='blink' && Array.from({length:6},(_,i)=><i key={i} style={{'--x':`${15+i*14}%`,'--d':`${i*0.1}s`}}/>)}</div>}
-        {participants.length===0 && <div className="invite-tile"><div className="invite-icon"><Users size={25}/></div><b>Your people go here</b><span>Share the room code to invite friends.</span>
+        {participants.length===0 && <div className="invite-tile"><div className="invite-icon"><Users size={25}/></div><b>You Can Share Room Code to Your friends, After You Join the Room. 
+          </b><span>You can use this code to invite your friends.</span>
           <button className="secondary" onClick={()=>copyToClipboard(`${window.location.origin}/join/${roomCode}`, setStatus, 'Link copied!') }><Copy size={15}/> Copy link</button></div>}
       </div>
 
