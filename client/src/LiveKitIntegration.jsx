@@ -34,6 +34,9 @@ export function useLiveKit(roomCode, name, socketRef) {
   const localTracksRef = useRef(new Map()) // trackKind -> { track, publication }
   const isMountedRef = useRef(true)
   const isConnectingRef = useRef(false)
+  const sessionRef = useRef(0)
+  const cameraSyncSeqRef = useRef(0)
+  const cameraSyncQueueRef = useRef(Promise.resolve())
 
   useEffect(() => {
     isMountedRef.current = true
@@ -107,6 +110,9 @@ export function useLiveKit(roomCode, name, socketRef) {
   }
 
   function cleanupRoom() {
+    sessionRef.current++
+    cameraSyncSeqRef.current++
+    isConnectingRef.current = false
     // Stop all local tracks first
     localTracksRef.current.forEach((entry) => {
       entry.track?.stop()
@@ -158,6 +164,7 @@ export function useLiveKit(roomCode, name, socketRef) {
     try {
       // Properly disconnect any previous LiveKit room instance before reconnecting
       cleanupRoom()
+      const sessionId = ++sessionRef.current
       if (isMountedRef.current) {
         setLiveKitError(null)
         setIsConnected(false)
@@ -187,7 +194,7 @@ export function useLiveKit(roomCode, name, socketRef) {
         }
       }
 
-      if (!isMountedRef.current) {
+      if (!isMountedRef.current || sessionId !== sessionRef.current) {
         if (!existingStream && stream) {
           stream.getTracks().forEach(track => track.stop())
         }
@@ -200,6 +207,7 @@ export function useLiveKit(roomCode, name, socketRef) {
 
       // Generate token & trusted LiveKit URL from backend
       const tokenResult = await generateToken(overrideRoomCode, overrideIdentity)
+      if (!isMountedRef.current || sessionId !== sessionRef.current) return
 
       if (!tokenResult?.token) {
         if (isMountedRef.current) {
@@ -215,6 +223,7 @@ export function useLiveKit(roomCode, name, socketRef) {
 
       // Import LiveKit client
       const LiveKit = await getLiveKitClient()
+      if (!isMountedRef.current || sessionId !== sessionRef.current) return
       if (!LiveKit) {
         if (isMountedRef.current) {
           setDemoMode(true)
@@ -225,10 +234,11 @@ export function useLiveKit(roomCode, name, socketRef) {
 
       const { Room, RoomEvent, Track, TrackPublication } = LiveKit
 
-      // Create room instance
+      // Create room instance (never stop caller-owned camera tracks on unpublish)
       const room = new Room({
         adaptiveStream: true,
         dynacast: true,
+        stopLocalTrackOnUnpublish: false,
       })
       roomRef.current = room
 
@@ -336,6 +346,10 @@ export function useLiveKit(roomCode, name, socketRef) {
           setIsConnected(false)
         }
         cleanupRoom()
+        return
+      }
+      if (!isMountedRef.current || sessionId !== sessionRef.current || roomRef.current !== room) {
+        room.disconnect().catch(() => {})
         return
       }
 
@@ -484,44 +498,57 @@ export function useLiveKit(roomCode, name, socketRef) {
     }
   }, [isConnected])
 
-  const syncCameraStream = useCallback(async (mediaStream, enabled) => {
-    const room = roomRef.current
-    if (!room) return
-    try {
-      const LiveKit = await getLiveKitClient()
-      const existing = localTracksRef.current.get('camera')
-      if (enabled && mediaStream) {
-        const videoTrack = mediaStream.getVideoTracks()[0]
-        if (!videoTrack) return
-        if (existing?.track === videoTrack) {
-          videoTrack.enabled = true
-          if (existing.publication?.isMuted && typeof existing.publication.unmute === 'function') {
-            await existing.publication.unmute().catch(() => {})
+  const syncCameraStream = useCallback((mediaStream, enabled) => {
+    const seq = ++cameraSyncSeqRef.current
+    const run = async () => {
+      if (seq !== cameraSyncSeqRef.current) return
+      const room = roomRef.current
+      if (!room) return
+      try {
+        const LiveKit = await getLiveKitClient()
+        if (seq !== cameraSyncSeqRef.current || roomRef.current !== room) return
+        const existing = localTracksRef.current.get('camera')
+        if (enabled && mediaStream) {
+          const videoTrack = mediaStream.getVideoTracks()[0]
+          if (!videoTrack || videoTrack.readyState === 'ended') return
+          if (existing?.track === videoTrack) {
+            videoTrack.enabled = true
+            if (existing.publication?.isMuted && typeof existing.publication.unmute === 'function') {
+              await existing.publication.unmute().catch(() => {})
+            }
+            return
           }
-          return
-        }
-        if (existing?.track) {
-          await room.localParticipant.unpublishTrack(existing.track).catch(() => {})
+          if (existing?.track) {
+            // Pass stopOnUnpublish=false so switching modes never stops the real camera track
+            await room.localParticipant.unpublishTrack(existing.track, false).catch(() => {})
+            localTracksRef.current.delete('camera')
+          }
+          if (seq !== cameraSyncSeqRef.current || roomRef.current !== room || videoTrack.readyState === 'ended') return
+          const isCanvasTrack = typeof videoTrack.label === 'string' && videoTrack.label.toLowerCase().includes('canvas')
+          const videoPublication = await room.localParticipant.publishTrack(videoTrack, {
+            name: 'camera',
+            source: LiveKit?.Track?.Source?.Camera,
+            simulcast: !isCanvasTrack,
+            degradationPreference: 'maintain-resolution',
+            videoEncoding: isCanvasTrack
+              ? { maxBitrate: 800_000, maxFramerate: 15 }
+              : { maxBitrate: 1_500_000, maxFramerate: 30 }
+          })
+          if (seq !== cameraSyncSeqRef.current || roomRef.current !== room) {
+            await room.localParticipant.unpublishTrack(videoTrack, false).catch(() => {})
+            return
+          }
+          localTracksRef.current.set('camera', { track: videoTrack, publication: videoPublication })
+        } else if (!enabled && existing?.track) {
+          await room.localParticipant.unpublishTrack(existing.track, false).catch(() => {})
           localTracksRef.current.delete('camera')
         }
-        const isCanvasTrack = typeof videoTrack.label === 'string' && videoTrack.label.toLowerCase().includes('canvas')
-        const videoPublication = await room.localParticipant.publishTrack(videoTrack, {
-          name: 'camera',
-          source: LiveKit?.Track?.Source?.Camera,
-          simulcast: !isCanvasTrack,
-          degradationPreference: 'maintain-resolution',
-          videoEncoding: isCanvasTrack
-            ? { maxBitrate: 800_000, maxFramerate: 15 }
-            : { maxBitrate: 1_500_000, maxFramerate: 30 }
-        })
-        localTracksRef.current.set('camera', { track: videoTrack, publication: videoPublication })
-      } else if (!enabled && existing?.track) {
-        await room.localParticipant.unpublishTrack(existing.track).catch(() => {})
-        localTracksRef.current.delete('camera')
+      } catch (error) {
+        console.error('Failed to sync camera track with LiveKit:', error)
       }
-    } catch (error) {
-      console.error('Failed to sync camera track with LiveKit:', error)
     }
+    cameraSyncQueueRef.current = cameraSyncQueueRef.current.then(run, run)
+    return cameraSyncQueueRef.current
   }, [])
 
   const syncMicEnabled = useCallback(async (enabled) => {

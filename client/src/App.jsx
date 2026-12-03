@@ -228,6 +228,7 @@ export default function App() {
   const chatRef = useRef(null)
   const socketRef = useRef(null)
   const roomRef = useRef(null)
+  const leavingRef = useRef(false)
   const localAvatarSize = useTileAvatarSize(localTileRef, screen)
 
   // LiveKit integration
@@ -483,32 +484,84 @@ export default function App() {
   // === LEAVE ROOM ===
 
   function leaveRoom(options = {}) {
-    if (socketRef.current) {
-      socketRef.current.removeAllListeners()
-      socketRef.current.io?.removeAllListeners?.()
-      socketRef.current.disconnect()
-      socketRef.current = null
-    }
-    setConnectionState('disconnected')
-    stopCamera()
-    landmarkerRef.current?.close()
-    handLandmarkerRef.current?.close()
-    // Disconnect LiveKit and stop all local tracks
-    stopLiveKit()
-    setScreen('home')
-    setRoomCode('')
-    roomRef.current = null
-    participantsRef.current = []
-    setParticipants([])
-    setActiveTab('chat')
-    setAvatarPickerOpen(false)
-    setMessages([])
-    setRemoteAvatars({})
-    setStatus('Ready when you are')
-    messageIdCounter = 0 // reset for fresh room
-    writeSession('faceplay_room', null)
-    if (typeof window !== 'undefined' && !options.skipPushState && window.location.pathname !== '/') {
-      window.history.pushState({}, '', '/')
+    if (leavingRef.current) return
+    leavingRef.current = true
+    try {
+      try {
+        if (socketRef.current) {
+          socketRef.current.removeAllListeners()
+          socketRef.current.io?.removeAllListeners?.()
+          socketRef.current.disconnect()
+          socketRef.current = null
+        }
+      } catch (err) {
+        console.warn('Socket disconnect error during leave:', err)
+        socketRef.current = null
+      }
+
+      try {
+        stopCamera({ skipLiveKitSync: true })
+      } catch (err) {
+        console.warn('Camera stop error during leave:', err)
+      }
+
+      try {
+        if (avatarStreamRef.current) {
+          avatarStreamRef.current.getTracks().forEach(t => t.stop())
+          avatarStreamRef.current = null
+        }
+      } catch {}
+
+      try {
+        landmarkerRef.current?.close()
+      } catch {}
+      landmarkerRef.current = null
+
+      try {
+        handLandmarkerRef.current?.close()
+      } catch {}
+      handLandmarkerRef.current = null
+
+      try {
+        // Disconnect LiveKit and stop all local tracks
+        stopLiveKit()
+      } catch (err) {
+        console.warn('LiveKit stop error during leave:', err)
+      }
+
+      if (reactionTimerRef.current) {
+        clearTimeout(reactionTimerRef.current)
+        reactionTimerRef.current = null
+      }
+
+      setConnectionState('disconnected')
+      setScreen('home')
+      setRoomCode('')
+      roomRef.current = null
+      participantsRef.current = []
+      setParticipants([])
+      setActiveTab('chat')
+      setAvatarPickerOpen(false)
+      setMessages([])
+      setRemoteAvatars({})
+      setMode('normal')
+      setAnalysisOn(false)
+      setReaction(null)
+      setFx(null)
+      setLocalParams(NEUTRAL)
+      paramsRef.current = NEUTRAL
+      setHandLandmarks([])
+      setHandCount(0)
+      setHandGesture(null)
+      reactionRefsRef.current = {}
+      setStatus('Ready when you are')
+      messageIdCounter = 0 // reset for fresh room
+      writeSession('faceplay_room', null)
+      if (typeof window !== 'undefined' && !options?.skipPushState && window.location.pathname !== '/') {
+        window.history.pushState({}, '', '/')
+      }
+    } finally {
+      leavingRef.current = false
     }
   }
 
@@ -587,7 +640,11 @@ export default function App() {
   // === CAMERA & TRACKING ===
 
   async function startCamera() {
-    if (streamRef.current) return // already running
+    if (streamRef.current?.getVideoTracks().some(t => t.readyState === 'live')) return // already running
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(t => t.stop())
+      streamRef.current = null
+    }
     const requestId = ++cameraRequestRef.current
     let stream
     try {
@@ -634,10 +691,10 @@ export default function App() {
     }
   }
 
-  function stopCamera() {
+  function stopCamera(options = {}) {
     cameraRequestRef.current++
 
-    if (modeRef.current === 'face') {
+    if (!options?.skipLiveKitSync && modeRef.current === 'face') {
       syncCameraStream(null, false)
     }
     streamRef.current?.getTracks().forEach(track => track.stop())
@@ -829,19 +886,24 @@ export default function App() {
     }
   }
 
-  // Attach stream to video element
+  // Attach stream to video element (re-verify on mode switches so Direct Face always shows live video)
   useEffect(() => {
     const video = videoRef.current
     if (!video) return
-    if (cameraOn && streamRef.current) {
+    const hasLiveTrack = streamRef.current?.getVideoTracks().some(t => t.readyState === 'live')
+    if (cameraOn && streamRef.current && hasLiveTrack) {
       video.muted = true
-      video.srcObject = streamRef.current
-      const p = video.play()
-      if (p && typeof p.catch === 'function') p.catch(() => {})
+      if (video.srcObject !== streamRef.current) {
+        video.srcObject = streamRef.current
+      }
+      if (video.paused || video.readyState < 2) {
+        const p = video.play()
+        if (p && typeof p.catch === 'function') p.catch(() => {})
+      }
     } else {
       video.srcObject = null
     }
-  }, [cameraOn, screen])
+  }, [cameraOn, screen, displayMode])
 
   // === HEAD MOVEMENT TRACKING REFS ===
   const headYawRef = useRef(0)
@@ -851,7 +913,10 @@ export default function App() {
   // === RELEASE CAMERA/MIC ON UNMOUNT ===
 
   useEffect(() => {
-    const release = () => streamRef.current?.getTracks().forEach(t => t.stop())
+    const release = () => {
+      streamRef.current?.getTracks().forEach(t => t.stop())
+      avatarStreamRef.current?.getTracks().forEach(t => t.stop())
+    }
     window.addEventListener('pagehide', release)
     return () => {
       window.removeEventListener('pagehide', release)
@@ -1483,7 +1548,7 @@ export default function App() {
           </button>
           <span>{micOn ? 'Mic' : 'Mic off'}</span>
         </div>
-        <button className="leave-btn" onClick={leaveRoom} title="Leave room">
+        <button className="leave-btn" onClick={() => leaveRoom()} title="Leave room">
           Leave
         </button>
       </div>
