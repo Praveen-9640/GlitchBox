@@ -211,109 +211,7 @@ export const AVATARS = [
 // Parameters: blinkL/blinkR/smile/jaw/frown/wide in 0..1, brow in -0.6..1, yaw/pitch in -1..1, posX/posY in -0.5..0.5
 export const NEUTRAL = { blinkL: 0, blinkR: 0, smile: 0, jaw: 0, brow: 0, frown: 0, wide: 0, yaw: 0, pitch: 0, posX: 0, posY: 0 }
 
-const REST_LEFT_HAND = { p: 1, x: 0.14, y: 0.94, r: -0.15, f: [0.65, 0.7, 0.7, 0.65, 0.6] }
-const REST_RIGHT_HAND = { p: 1, x: 0.86, y: 0.94, r: 0.15, f: [0.65, 0.7, 0.7, 0.65, 0.6] }
-
-function renderArmAndHand(side, hand, a) {
-  if (!hand || !hand.p) return null
-  const isLeft = side === 'left'
-  const sx = isLeft ? 30 : 170
-  const sy = 194
-  const wx = 18 + Math.min(1, Math.max(0, hand.x ?? (isLeft ? 0.25 : 0.75))) * 164
-  const wy = 34 + Math.min(1, Math.max(0, hand.y ?? 0.65)) * 170
-  const ex = (sx + wx) * 0.5 + (isLeft ? -14 : 14)
-  const ey = Math.max(sy, wy) * 0.62 + Math.min(sy, wy) * 0.38 + 16
-  const mx = (sx + ex) * 0.52
-  const my = (sy + ey) * 0.52
-  const deg = ((hand.r || 0) * 180) / Math.PI
-  const f = Array.isArray(hand.f) ? hand.f : [0.8, 0.8, 0.8, 0.8, 0.8]
-  const thumbDir = isLeft ? 1 : -1
-
-  const fingerSpecs = [
-    { x: -6.8 * thumbDir, ext: f[1] ?? 0.8, maxLen: 12.5, w: 4.1 },
-    { x: -2.2 * thumbDir, ext: f[2] ?? 0.8, maxLen: 14, w: 4.2 },
-    { x: 2.4 * thumbDir, ext: f[3] ?? 0.8, maxLen: 12.5, w: 4.0 },
-    { x: 6.8 * thumbDir, ext: f[4] ?? 0.8, maxLen: 10, w: 3.6 },
-  ]
-  const thumbExt = f[0] ?? 0.8
-
-  return (
-    <g key={`hand-${side}`} pointerEvents="none">
-      {/* Upper arm sleeve */}
-      <path
-        d={`M${sx} ${sy} Q${(sx + mx) * 0.5} ${(sy + my) * 0.5 + 4} ${mx} ${my}`}
-        fill="none"
-        stroke={a.shirt}
-        strokeWidth="17"
-        strokeLinecap="round"
-      />
-      {/* Forearm */}
-      <path
-        d={`M${mx} ${my} Q${ex} ${ey} ${wx} ${wy}`}
-        fill="none"
-        stroke={a.skinShade}
-        strokeWidth="12.5"
-        strokeLinecap="round"
-      />
-      <path
-        d={`M${mx} ${my} Q${ex} ${ey} ${wx} ${wy}`}
-        fill="none"
-        stroke={a.skin}
-        strokeWidth="10"
-        strokeLinecap="round"
-      />
-      {/* Articulated Hand + 5 Fingers */}
-      <g transform={`translate(${wx} ${wy}) rotate(${deg})`}>
-        {/* Thumb */}
-        <g transform={`translate(${8.5 * thumbDir} -3) rotate(${thumbDir * (22 + thumbExt * 28)})`}>
-          <rect
-            x={-2.3}
-            y={-(5.5 + thumbExt * 8.5)}
-            width={4.6}
-            height={6.5 + thumbExt * 8.5}
-            rx={2.3}
-            fill={a.skin}
-            stroke="#1E1020"
-            strokeOpacity="0.4"
-            strokeWidth="1.3"
-          />
-        </g>
-        {/* Index, Middle, Ring, Pinky */}
-        {fingerSpecs.map((spec, idx) => {
-          const len = 5 + spec.ext * spec.maxLen
-          return (
-            <rect
-              key={idx}
-              x={spec.x - spec.w / 2}
-              y={-9 - len}
-              width={spec.w}
-              height={len + 2}
-              rx={spec.w / 2}
-              fill={a.skin}
-              stroke="#1E1020"
-              strokeOpacity="0.4"
-              strokeWidth="1.25"
-            />
-          )
-        })}
-        {/* Palm */}
-        <rect
-          x={-10.5}
-          y={-11}
-          width={21}
-          height={17.5}
-          rx={7.5}
-          fill={a.skin}
-          stroke="#1E1020"
-          strokeOpacity="0.4"
-          strokeWidth="1.4"
-        />
-      </g>
-    </g>
-  )
-}
-
-export default function Avatar({ avatarId = 'kai', params = NEUTRAL, hands = null }) {
+export default function Avatar({ avatarId = 'kai', params = NEUTRAL }) {
   const rawId = useId()
   const uid = rawId.replace(/[^a-zA-Z0-9_-]/g, '')
   const a = AVATARS.find(x => x.id === avatarId) || AVATARS[0]
@@ -598,8 +496,6 @@ export default function Avatar({ avatarId = 'kai', params = NEUTRAL, hands = nul
             </g>
           )}
         </g>
-        {renderArmAndHand('left', hands?.left || REST_LEFT_HAND, a)}
-        {renderArmAndHand('right', hands?.right || REST_RIGHT_HAND, a)}
       </g>
     </svg>
   )

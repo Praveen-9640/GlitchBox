@@ -1,7 +1,16 @@
 // Server-authoritative multiplayer game engine for FacePlay Together Space.
 // Supports: ttt (Tic-Tac-Toe), chess, carrom, snakes (Snakes & Ladders), snake (Multiplayer Snake).
 
-export const GAME_TYPES = new Set(['ttt', 'chess', 'carrom', 'snakes', 'snake'])
+export const GAME_TYPES = new Set(['ttt', 'chess', 'checkers', 'carrom', 'snakes', 'snake'])
+
+export const GAME_LABELS = {
+  ttt: 'TIC-TAC-TOE',
+  chess: 'CHESS',
+  checkers: 'CHECKERS',
+  carrom: 'CARROM',
+  snakes: 'SNAKES & LADDERS',
+  snake: 'SNAKE',
+}
 
 // --- TIC-TAC-TOE ---
 function createTtt(players) {
@@ -511,9 +520,146 @@ export function stepSnakeGame(g) {
   return true
 }
 
+// --- CHECKERS ---
+function initialCheckersBoard() {
+  const b = Array.from({ length: 8 }, () => Array(8).fill(null))
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      if ((r + c) % 2 === 1) {
+        if (r < 3) b[r][c] = 'bM'
+        else if (r > 4) b[r][c] = 'rM'
+      }
+    }
+  }
+  return b
+}
+
+function getCheckersPieceMoves(board, r, c) {
+  const p = board[r]?.[c]
+  if (!p) return { moves: [], captures: [] }
+  const color = p[0]
+  const isKing = p[1] === 'K'
+  const dirs = isKing
+    ? [[-1, -1], [-1, 1], [1, -1], [1, 1]]
+    : color === 'r'
+    ? [[-1, -1], [-1, 1]]
+    : [[1, -1], [1, 1]]
+  const moves = []
+  const captures = []
+  for (const [dr, dc] of dirs) {
+    const nr = r + dr
+    const nc = c + dc
+    if (nr >= 0 && nr < 8 && nc >= 0 && nc < 8) {
+      if (!board[nr][nc]) {
+        moves.push([nr, nc])
+      } else if (board[nr][nc][0] !== color) {
+        const jr = nr + dr
+        const jc = nc + dc
+        if (jr >= 0 && jr < 8 && jc >= 0 && jc < 8 && !board[jr][jc]) {
+          captures.push([jr, jc])
+        }
+      }
+    }
+  }
+  return { moves, captures }
+}
+
+function hasAnyCheckersCapture(board, color) {
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      if (board[r][c]?.[0] === color && getCheckersPieceMoves(board, r, c).captures.length > 0) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+function hasAnyCheckersMove(board, color) {
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      if (board[r][c]?.[0] !== color) continue
+      const { moves, captures } = getCheckersPieceMoves(board, r, c)
+      if (moves.length > 0 || captures.length > 0) return true
+    }
+  }
+  return false
+}
+
+function countCheckersPieces(board, color) {
+  let count = 0
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      if (board[r][c]?.[0] === color) count++
+    }
+  }
+  return count
+}
+
+function createCheckers(players) {
+  return {
+    type: 'checkers',
+    board: initialCheckersBoard(),
+    players: players.slice(0, 2).map((p, i) => ({ ...p, color: i === 0 ? 'r' : 'b' })),
+    turn: 'r',
+    mustJumpFrom: null,
+    winner: null,
+    status: players.length >= 2 ? `Red (${players[0].name})'s turn` : 'Need at least 2 players to start!',
+  }
+}
+
+function handleCheckersAction(g, socketId, action) {
+  if (g.winner || g.players.length < 2) return false
+  const player = g.players.find((p) => p.id === socketId)
+  if (!player || player.color !== g.turn) return false
+  const fr = Number(action?.from?.[0])
+  const fc = Number(action?.from?.[1])
+  const tr = Number(action?.to?.[0])
+  const tc = Number(action?.to?.[1])
+  if (![fr, fc, tr, tc].every(Number.isInteger)) return false
+  if (g.mustJumpFrom && (g.mustJumpFrom[0] !== fr || g.mustJumpFrom[1] !== fc)) return false
+
+  const piece = g.board[fr]?.[fc]
+  if (!piece || piece[0] !== g.turn) return false
+
+  const mustCapture = hasAnyCheckersCapture(g.board, g.turn)
+  const { moves, captures } = getCheckersPieceMoves(g.board, fr, fc)
+  const isCapture = captures.some(([r, c]) => r === tr && c === tc)
+  const isQuiet = !mustCapture && moves.some(([r, c]) => r === tr && c === tc)
+  if (!isCapture && !isQuiet) return false
+
+  g.board[tr][tc] = piece
+  g.board[fr][fc] = null
+  if (isCapture) {
+    g.board[(fr + tr) / 2][(fc + tc) / 2] = null
+  }
+  let promoted = false
+  if (piece === 'rM' && tr === 0) { g.board[tr][tc] = 'rK'; promoted = true }
+  if (piece === 'bM' && tr === 7) { g.board[tr][tc] = 'bK'; promoted = true }
+
+  if (isCapture && !promoted && getCheckersPieceMoves(g.board, tr, tc).captures.length > 0) {
+    g.mustJumpFrom = [tr, tc]
+    g.status = `${player.name}: continue capture jump!`
+    return true
+  }
+
+  g.mustJumpFrom = null
+  const nextColor = g.turn === 'r' ? 'b' : 'r'
+  if (countCheckersPieces(g.board, nextColor) === 0 || !hasAnyCheckersMove(g.board, nextColor)) {
+    g.winner = player.name
+    g.status = `${player.name} wins Checkers!`
+    return true
+  }
+  g.turn = nextColor
+  const nextP = g.players.find((p) => p.color === nextColor)
+  g.status = `${nextColor === 'r' ? 'Red' : 'Dark'} (${nextP?.name || ''})'s turn`
+  return true
+}
+
 export function createGameState(type, players) {
   if (type === 'ttt') return createTtt(players)
   if (type === 'chess') return createChess(players)
+  if (type === 'checkers') return createCheckers(players)
   if (type === 'carrom') return createCarrom(players)
   if (type === 'snakes') return createSnakesAndLadders(players)
   if (type === 'snake') return createSnakeGame(players)
@@ -524,6 +670,7 @@ export function applyGameAction(game, socketId, action) {
   if (!game) return false
   if (game.type === 'ttt') return handleTttAction(game, socketId, action)
   if (game.type === 'chess') return handleChessAction(game, socketId, action)
+  if (game.type === 'checkers') return handleCheckersAction(game, socketId, action)
   if (game.type === 'carrom') return handleCarromAction(game, socketId, action)
   if (game.type === 'snakes') return handleSnakesAction(game, socketId, action)
   if (game.type === 'snake') return handleSnakeAction(game, socketId, action)

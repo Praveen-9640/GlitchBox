@@ -23,23 +23,42 @@
   text-rendering:optimizeLegibility;
   font-weight:400;
 }
-[data-theme="neon-ocean"]{
-  --charcoal:#07090D;
-  --surface-0:#0C1118;
-  --surface-1:#101824;
-  --surface-2:#142235;
-  --field:#060A10;
-  --plum:#006699;
-  --plum-hi:#0099E5;
-  --gold:#FF2E7E;
-  --gold-soft:#FF6FA6;
+[data-theme="midnight-sakura"]{
+  --charcoal:#080F24;
+  --surface-0:#0D1733;
+  --surface-1:#132044;
+  --surface-2:#1A2B57;
+  --field:#060B1A;
+  --plum:#2B234A;
+  --plum-hi:#3E326B;
+  --gold:#FF7EB6;
+  --gold-soft:#FFB0D3;
+  --on-gold:#12081B;
+  --silver:#EDF6FF;
+  --silver-muted:#9AD4E8;
+  --silver-dim:#6FFFE9;
+  --line:#6FFFE926;
+  --line-strong:#6FFFE947;
+  --bg-glow:#FF7EB626;
+}
+[data-theme="arctic-ember"]{
+  color-scheme:light;
+  --charcoal:#EEF3F8;
+  --surface-0:#F8FAFC;
+  --surface-1:#FFFFFF;
+  --surface-2:#E2E8F0;
+  --field:#F1F5F9;
+  --plum:#334155;
+  --plum-hi:#475569;
+  --gold:#EA580C;
+  --gold-soft:#FB923C;
   --on-gold:#FFFFFF;
-  --silver:#E6F4FF;
-  --silver-muted:#9AB8D4;
-  --silver-dim:#6E8AA8;
-  --line:#0099E52E;
-  --line-strong:#0099E555;
-  --bg-glow:#0099E538;
+  --silver:#0F172A;
+  --silver-muted:#334155;
+  --silver-dim:#64748B;
+  --line:#0F172A1A;
+  --line-strong:#0F172A33;
+  --bg-glow:#FB923C24;
 }
 [data-theme="royal-aurora"]{
   --charcoal:#15081B;
@@ -94,24 +113,6 @@
   --line:#E6ECE920;
   --line-strong:#E6ECE938;
   --bg-glow:#143B2B66;
-}
-[data-theme="electric-lemon"]{
-  --charcoal:#121217;
-  --surface-0:#181820;
-  --surface-1:#20202B;
-  --surface-2:#2A2A38;
-  --field:#0D0D12;
-  --plum:#3D3263;
-  --plum-hi:#56478A;
-  --gold:#FACC15;
-  --gold-soft:#FDE047;
-  --on-gold:#121217;
-  --silver:#F1EFFA;
-  --silver-muted:#B794F4;
-  --silver-dim:#8A7AB0;
-  --line:#B794F429;
-  --line-strong:#B794F44A;
-  --bg-glow:#FACC1524;
 }
 ::-webkit-scrollbar{width:8px;height:8px}
 ::-webkit-scrollbar-track{background:var(--surface-0)}
@@ -1999,3 +2000,134 @@ no-participants{
 .ts-dpad > div{display:flex;gap:4px}
 .owner-badge{color:var(--gold);display:inline-flex;align-items:center;margin-left:4px}
 .owner-kick-btn{background:transparent;color:#fda4af;padding:2px 4px;display:inline-flex;align-items:center}
+
+/* === 8-PART TOGETHER SPACE LAYOUT & ENHANCED GAMES === */
+.ts-global-banner{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  padding:8px 16px;
+  background:var(--plum);
+  border-bottom:1px solid var(--gold);
+  color:var(--silver);
+  font-size:12.5px;
+}
+.room-layout.together-expanded{
+  display:grid;
+  grid-template-columns:1fr 270px;
+  grid-template-rows:1fr;
+  gap:12px;
+  height:calc(100vh - 82px);
+}
+.room-layout.together-expanded .stage{
+  min-height:0;
+  display:flex;
+  flex-direction:column;
+}
+.room-layout.together-expanded .stage-workspace.together-active{
+  display:grid;
+  grid-template-rows:2fr 6fr;
+  gap:10px;
+  min-height:0;
+  flex:1;
+}
+.room-layout.together-expanded .stage-workspace.together-active .video-grid.together-strip{
+  height:100%;
+  max-height:none;
+  min-height:110px;
+}
+.room-layout.together-expanded .together-workspace{
+  height:100%;
+}
+.room-layout.together-expanded .sidebar{
+  align-self:end;
+  max-height:42vh;
+  min-height:240px;
+  border-radius:14px;
+}
+.chat-join-game-btn{
+  margin-top:6px;
+  padding:4px 10px;
+  font-size:11px;
+  border-radius:8px;
+}
+.ts-chess-board{
+  grid-template-columns:repeat(8,54px);
+}
+.ts-chess-sq{
+  position:relative;
+  width:54px;
+  height:54px;
+  font-size:34px;
+}
+.ts-chess-sq.legal-capture{
+  box-shadow:inset 0 0 0 3px #E11D48;
+}
+.ts-legal-dot{
+  position:absolute;
+  width:14px;
+  height:14px;
+  border-radius:999px;
+  background:rgba(16,185,129,0.75);
+  pointer-events:none;
+}
+.ts-checker-disc{
+  width:38px;
+  height:38px;
+  border-radius:999px;
+  display:grid;
+  place-items:center;
+  font-size:20px;
+  font-weight:700;
+  border:2px solid rgba(255,255,255,0.45);
+  box-shadow:0 3px 8px rgba(0,0,0,0.45);
+}
+.ts-checker-disc.red{background:#DC2626;color:#FDE047}
+.ts-checker-disc.blk{background:#1F2937;color:#FDE047}
+.ts-scoreboard-card{
+  background:var(--surface-1);
+  border:1px solid var(--gold);
+  border-radius:14px;
+  padding:16px;
+  max-width:420px;
+  width:100%;
+  margin:auto;
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+}
+.ts-scoreboard-head{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  color:var(--gold);
+}
+.ts-scoreboard-head div{display:flex;flex-direction:column}
+.ts-scoreboard-head span{font-size:12px;color:var(--silver-muted)}
+.ts-scoreboard-rows{display:flex;flex-direction:column;gap:6px}
+.ts-scoreboard-row{
+  display:flex;
+  justify-content:space-between;
+  padding:6px 10px;
+  border-radius:8px;
+  background:var(--surface-2);
+  font-size:13px;
+}
+.ts-scoreboard-actions{display:flex;gap:8px;justify-content:flex-end}
+.ts-history-box{
+  margin-top:8px;
+  padding:10px 12px;
+  border-radius:10px;
+  background:var(--surface-1);
+  border:1px solid var(--line);
+  font-size:12px;
+}
+.ts-history-box ul{margin:6px 0 0;padding-left:18px;color:var(--silver-muted)}
+@media (max-width:900px){
+  .room-layout.together-expanded{grid-template-columns:1fr;height:auto}
+  .room-layout.together-expanded .sidebar{max-height:320px}
+  .ts-chess-board{grid-template-columns:repeat(8,40px)}
+  .ts-chess-sq{width:40px;height:40px;font-size:25px}
+  .ts-checker-disc{width:28px;height:28px;font-size:14px}
+}

@@ -7,11 +7,6 @@ export const WEBSITE_THEMES = [
     swatches: ['#110B10', '#3A0F34', '#EAAA00'],
   },
   {
-    id: 'neon-ocean',
-    name: 'Neon Ocean',
-    swatches: ['#090B10', '#0099E5', '#FF2E7E'],
-  },
-  {
     id: 'royal-aurora',
     name: 'Royal Aurora',
     swatches: ['#DDE4EC', '#240D2E', '#F5A623'],
@@ -27,9 +22,14 @@ export const WEBSITE_THEMES = [
     swatches: ['#121414', '#164232', '#E11D48'],
   },
   {
-    id: 'electric-lemon',
-    name: 'Electric Lemon',
-    swatches: ['#FACC15', '#131318', '#B794F4'],
+    id: 'midnight-sakura',
+    name: 'Midnight Sakura',
+    swatches: ['#0B132B', '#FF7EB6', '#6FFFE9'],
+  },
+  {
+    id: 'arctic-ember',
+    name: 'Arctic Ember',
+    swatches: ['#F3F7FB', '#475569', '#F97316'],
   },
 ]
 

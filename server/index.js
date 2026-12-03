@@ -11,6 +11,7 @@ import {
 } from './validate.js'
 import {
   GAME_TYPES,
+  GAME_LABELS,
   createGameState,
   applyGameAction,
   stepSnakeGame,
@@ -102,7 +103,36 @@ const io = new Server(httpServer, {
 const rooms = new Map()
 const roomOwners = new Map()
 const roomTogether = new Map()
+const roomTogetherTimers = new Map()
 const roomGames = new Map()
+const roomGameHistory = new Map()
+
+function clearTogetherTimer(room) {
+  const t = roomTogetherTimers.get(room)
+  if (t) {
+    clearTimeout(t)
+    roomTogetherTimers.delete(room)
+  }
+}
+
+function recordGameHistory(room, entry) {
+  if (!entry?.state) return
+  if (!entry.state.winner && !entry.state.draw && !entry.state.gameOver) return
+  if (entry.recorded) return
+  entry.recorded = true
+  const list = roomGameHistory.get(room) || []
+  list.unshift({
+    type: entry.type,
+    label: GAME_LABELS[entry.type] || entry.type,
+    winner: entry.state.winner || (entry.state.draw ? 'Draw' : 'Finished'),
+    players: (entry.state.players || entry.lobby || []).map((p) => ({
+      name: p.name,
+      score: p.score,
+    })),
+    finishedAt: Date.now(),
+  })
+  roomGameHistory.set(room, list.slice(0, 15))
+}
 
 function buildUsers(room) {
   const members = rooms.get(room)
@@ -124,7 +154,11 @@ function getDefaultTogetherState() {
     mode: 'embed',
     url: '',
     playing: false,
+    currentTime: 0,
     volume: 1,
+    title: '',
+    artist: '',
+    lastNotice: '',
     pendingRequest: null,
     stopRequest: null,
   }
@@ -138,12 +172,14 @@ function clearGameTimer(room) {
   }
 }
 
-function serializeGame(entry) {
+function serializeGame(entry, room) {
   if (!entry) return null
   return {
     type: entry.type,
+    starterId: entry.starterId,
     lobby: entry.lobby,
     state: entry.state,
+    history: room ? (roomGameHistory.get(room) || []) : [],
   }
 }
 
@@ -184,7 +220,7 @@ io.on('connection', (socket) => {
       socket.emit('together-state', roomTogether.get(room))
     }
     if (roomGames.has(room)) {
-      socket.emit('game-state', serializeGame(roomGames.get(room)))
+      socket.emit('game-state', serializeGame(roomGames.get(room), room))
     }
 
     // Notify existing participants
@@ -273,16 +309,19 @@ io.on('connection', (socket) => {
     })
   })
 
-  // === TOGETHER SPACE ===
+  // === TOGETHER SPACE (EQUAL-APPROVAL FOR ALL PARTICIPANTS, NO OWNER BYPASS) ===
   socket.on('together-request', (data) => {
     const room = socket.data.room
     if (!room || data?.room !== room) return
     const clean = sanitizeTogetherPayload(data)
     if (!clean) return
-    const isOwner = roomOwners.get(room) === socket.id
+    const members = rooms.get(room)
+    const otherIds = members ? [...members.keys()].filter((id) => id !== socket.id) : []
     const current = roomTogether.get(room) || getDefaultTogetherState()
 
-    if (isOwner) {
+    // If only 1 participant in room, open immediately
+    if (otherIds.length === 0) {
+      clearTogetherTimer(room)
       const next = {
         ...current,
         active: true,
@@ -291,6 +330,7 @@ io.on('connection', (socket) => {
         hostName: socket.data.name,
         mode: clean.mode || current.mode || 'embed',
         url: clean.url !== undefined ? clean.url : current.url,
+        lastNotice: `${socket.data.name} opened Together Space.`,
         pendingRequest: null,
         stopRequest: null,
       }
@@ -299,27 +339,66 @@ io.on('connection', (socket) => {
       return
     }
 
+    clearTogetherTimer(room)
     const req = {
       id: `${socket.id}_${Date.now()}`,
       requesterId: socket.id,
       requesterName: socket.data.name,
       tab: clean.tab || 'browse',
+      approversNeeded: otherIds,
+      approvals: {},
+      expiresAt: Date.now() + 30000,
     }
-    const next = { ...current, pendingRequest: req }
+    const next = {
+      ...current,
+      pendingRequest: req,
+      lastNotice: `${socket.data.name} requested to start Together Space (${req.tab}). Waiting for everyone's approval…`,
+    }
     roomTogether.set(room, next)
     io.to(room).emit('together-state', next)
+
+    const timer = setTimeout(() => {
+      const latest = roomTogether.get(room)
+      if (latest?.pendingRequest?.id === req.id) {
+        const cancelled = {
+          ...latest,
+          pendingRequest: null,
+          lastNotice: `Together Space request by ${req.requesterName} timed out (everyone must respond).`,
+        }
+        roomTogether.set(room, cancelled)
+        io.to(room).emit('together-state', cancelled)
+      }
+      roomTogetherTimers.delete(room)
+    }, 30000)
+    roomTogetherTimers.set(room, timer)
   })
 
-  socket.on('together-approve', (data) => {
+  socket.on('together-respond', (data) => {
     const room = socket.data.room
     if (!room || data?.room !== room) return
-    if (roomOwners.get(room) !== socket.id) return
-    const current = roomTogether.get(room) || getDefaultTogetherState()
-    const req = current.pendingRequest
-    if (!req || (data.requesterId && data.requesterId !== req.requesterId)) return
+    const current = roomTogether.get(room)
+    const req = current?.pendingRequest
+    if (!req || !req.approversNeeded.includes(socket.id)) return
+    if (data.requestId && data.requestId !== req.id) return
 
-    if (data.allow) {
-      const next = {
+    if (!data.allow) {
+      clearTogetherTimer(room)
+      const cancelled = {
+        ...current,
+        pendingRequest: null,
+        lastNotice: `${socket.data.name} declined ${req.requesterName}'s Together Space request.`,
+      }
+      roomTogether.set(room, cancelled)
+      io.to(room).emit('together-state', cancelled)
+      io.to(req.requesterId).emit('together-denied', { by: socket.data.name })
+      return
+    }
+
+    req.approvals[socket.id] = true
+    const allApproved = req.approversNeeded.every((id) => req.approvals[id] === true)
+    if (allApproved) {
+      clearTogetherTimer(room)
+      const approvedState = {
         ...current,
         active: true,
         tab: req.tab || 'browse',
@@ -327,14 +406,13 @@ io.on('connection', (socket) => {
         hostName: req.requesterName,
         pendingRequest: null,
         stopRequest: null,
+        lastNotice: `Everyone approved! ${req.requesterName} started Together Space.`,
       }
-      roomTogether.set(room, next)
-      io.to(room).emit('together-state', next)
+      roomTogether.set(room, approvedState)
+      io.to(room).emit('together-state', approvedState)
     } else {
-      const next = { ...current, pendingRequest: null }
-      roomTogether.set(room, next)
-      io.to(room).emit('together-state', next)
-      io.to(req.requesterId).emit('together-denied', { by: socket.data.name })
+      roomTogether.set(room, { ...current, pendingRequest: { ...req } })
+      io.to(room).emit('together-state', roomTogether.get(room))
     }
   })
 
@@ -342,9 +420,7 @@ io.on('connection', (socket) => {
     const room = socket.data.room
     if (!room || data?.room !== room) return
     const current = roomTogether.get(room) || getDefaultTogetherState()
-    const isOwner = roomOwners.get(room) === socket.id
-    const isHost = current.hostId === socket.id
-    if (!isOwner && !isHost) return
+    if (!current.active || current.hostId !== socket.id) return
 
     const clean = sanitizeTogetherPayload(data)
     if (!clean) return
@@ -355,7 +431,37 @@ io.on('connection', (socket) => {
       mode: clean.mode ?? current.mode,
       url: clean.url !== undefined ? clean.url : current.url,
       playing: clean.playing !== undefined ? clean.playing : current.playing,
+      currentTime: clean.currentTime !== undefined ? clean.currentTime : current.currentTime,
       volume: clean.volume !== undefined ? clean.volume : current.volume,
+      title: clean.title !== undefined ? clean.title : current.title,
+      artist: clean.artist !== undefined ? clean.artist : current.artist,
+    }
+    roomTogether.set(room, next)
+    io.to(room).emit('together-state', next)
+  })
+
+  // Global Play / Pause / Seek for Watch Together & Listen Together
+  socket.on('together-playback', (data) => {
+    const room = socket.data.room
+    if (!room || data?.room !== room) return
+    const current = roomTogether.get(room)
+    if (!current || !current.active) return
+    const clean = sanitizeTogetherPayload(data)
+    if (!clean) return
+    const nextPlaying = clean.playing !== undefined ? clean.playing : current.playing
+    const nextTime = clean.currentTime !== undefined ? clean.currentTime : current.currentTime
+    const mediaLabel = current.tab === 'listen' ? 'music' : 'video'
+    let notice = current.lastNotice
+    if (data.action === 'pause') notice = `${socket.data.name} paused the ${mediaLabel}.`
+    else if (data.action === 'play') notice = `${socket.data.name} resumed the ${mediaLabel}.`
+    else if (data.action === 'seek') notice = `${socket.data.name} seeked the ${mediaLabel}.`
+
+    const next = {
+      ...current,
+      playing: nextPlaying,
+      currentTime: nextTime,
+      volume: clean.volume !== undefined ? clean.volume : current.volume,
+      lastNotice: notice,
     }
     roomTogether.set(room, next)
     io.to(room).emit('together-state', next)
@@ -369,22 +475,7 @@ io.on('connection', (socket) => {
     const next = {
       ...current,
       stopRequest: { requesterId: socket.id, requesterName: socket.data.name },
-    }
-    roomTogether.set(room, next)
-    io.to(room).emit('together-state', next)
-  })
-
-  socket.on('together-takeover', (data) => {
-    const room = socket.data.room
-    if (!room || data?.room !== room) return
-    if (roomOwners.get(room) !== socket.id) return
-    const current = roomTogether.get(room) || getDefaultTogetherState()
-    const next = {
-      ...current,
-      active: true,
-      hostId: socket.id,
-      hostName: socket.data.name,
-      stopRequest: null,
+      lastNotice: `${socket.data.name} requested to stop sharing.`,
     }
     roomTogether.set(room, next)
     io.to(room).emit('together-state', next)
@@ -394,19 +485,16 @@ io.on('connection', (socket) => {
     const room = socket.data.room
     if (!room || data?.room !== room) return
     const current = roomTogether.get(room) || getDefaultTogetherState()
-    const isOwner = roomOwners.get(room) === socket.id
-    const isHost = current.hostId === socket.id
-    if (!isOwner && !isHost) return
-    const closeAll = Boolean(data?.close && isOwner)
-    const next = closeAll
-      ? getDefaultTogetherState()
-      : {
-          ...current,
-          mode: 'embed',
-          url: '',
-          playing: false,
-          stopRequest: null,
-        }
+    if (current.hostId !== socket.id) return
+    const next = {
+      ...current,
+      mode: 'embed',
+      url: '',
+      playing: false,
+      currentTime: 0,
+      stopRequest: null,
+      lastNotice: `${socket.data.name} stopped sharing.`,
+    }
     roomTogether.set(room, next)
     io.to(room).emit('together-state', next)
   })
@@ -419,22 +507,35 @@ io.on('connection', (socket) => {
     if (!GAME_TYPES.has(type)) return
 
     let entry = roomGames.get(room)
+    let createdNew = false
     if (!entry || entry.type !== type) {
       clearGameTimer(room)
       entry = {
         type,
+        starterId: socket.id,
         lobby: [{ id: socket.id, name: socket.data.name }],
         state: null,
         timer: null,
+        recorded: false,
       }
       roomGames.set(room, entry)
+      createdNew = true
     } else if (!entry.lobby.some((p) => p.id === socket.id)) {
-      const maxPlayers = type === 'ttt' || type === 'chess' ? 2 : 4
+      const maxPlayers = type === 'ttt' || type === 'chess' || type === 'checkers' ? 2 : 4
       if (entry.lobby.length < maxPlayers) {
         entry.lobby.push({ id: socket.id, name: socket.data.name })
       }
     }
-    io.to(room).emit('game-state', serializeGame(entry))
+    io.to(room).emit('game-state', serializeGame(entry, room))
+    if (createdNew) {
+      const label = GAME_LABELS[type] || type.toUpperCase()
+      io.to(room).emit('chat-message', {
+        name: socket.data.name,
+        text: `${socket.data.name} has started a ${label} game!`,
+        system: true,
+        gameInvite: { type, label },
+      })
+    }
   })
 
   socket.on('game-start', (data) => {
@@ -444,21 +545,41 @@ io.on('connection', (socket) => {
     if (!GAME_TYPES.has(type)) return
 
     const existing = roomGames.get(room)
-    const isOwner = roomOwners.get(room) === socket.id
-    // Only owner can override a different active game
-    if (existing?.state && existing.type !== type && !isOwner) return
-
-    clearGameTimer(room)
-    const lobby = existing?.type === type && existing.lobby.length > 0
+    let lobby = existing?.type === type && existing.lobby.length > 0
       ? existing.lobby
       : [{ id: socket.id, name: socket.data.name }]
     if (!lobby.some((p) => p.id === socket.id)) {
-      const maxPlayers = type === 'ttt' || type === 'chess' ? 2 : 4
+      const maxPlayers = type === 'ttt' || type === 'chess' || type === 'checkers' ? 2 : 4
       if (lobby.length < maxPlayers) lobby.push({ id: socket.id, name: socket.data.name })
     }
 
+    if (lobby.length < 2) {
+      if (!existing || existing.type !== type) {
+        const created = {
+          type,
+          starterId: socket.id,
+          lobby,
+          state: null,
+          timer: null,
+          recorded: false,
+        }
+        roomGames.set(room, created)
+        io.to(room).emit('game-state', serializeGame(created, room))
+        const label = GAME_LABELS[type] || type.toUpperCase()
+        io.to(room).emit('chat-message', {
+          name: socket.data.name,
+          text: `${socket.data.name} has started a ${label} game!`,
+          system: true,
+          gameInvite: { type, label },
+        })
+      }
+      socket.emit('game-error', { message: 'Need at least 2 players to start this game!' })
+      return
+    }
+
+    clearGameTimer(room)
     const state = createGameState(type, lobby)
-    const entry = { type, lobby, state, timer: null }
+    const entry = { type, starterId: existing?.starterId || socket.id, lobby, state, timer: null, recorded: false }
     if (type === 'snake') {
       entry.timer = setInterval(() => {
         const cur = roomGames.get(room)
@@ -468,13 +589,14 @@ io.on('connection', (socket) => {
         }
         const changed = stepSnakeGame(cur.state)
         if (changed) {
-          io.to(room).emit('game-state', serializeGame(cur))
+          recordGameHistory(room, cur)
+          io.to(room).emit('game-state', serializeGame(cur, room))
           if (cur.state.gameOver) clearGameTimer(room)
         }
       }, 160)
     }
     roomGames.set(room, entry)
-    io.to(room).emit('game-state', serializeGame(entry))
+    io.to(room).emit('game-state', serializeGame(entry, room))
   })
 
   socket.on('game-action', (data) => {
@@ -484,7 +606,8 @@ io.on('connection', (socket) => {
     if (!entry?.state) return
     const changed = applyGameAction(entry.state, socket.id, data.action)
     if (changed) {
-      io.to(room).emit('game-state', serializeGame(entry))
+      recordGameHistory(room, entry)
+      io.to(room).emit('game-state', serializeGame(entry, room))
     }
   })
 
@@ -493,11 +616,15 @@ io.on('connection', (socket) => {
     if (!room || data?.room !== room) return
     const entry = roomGames.get(room)
     if (!entry) return
-    const isOwner = roomOwners.get(room) === socket.id
     const isPlayer = entry.lobby.some((p) => p.id === socket.id)
-    if (!isOwner && !isPlayer) return
+    if (!isPlayer) return
+    if (entry.lobby.length < 2) {
+      socket.emit('game-error', { message: 'Need at least 2 players to start this game!' })
+      return
+    }
 
     clearGameTimer(room)
+    entry.recorded = false
     entry.state = createGameState(entry.type, entry.lobby)
     if (entry.type === 'snake') {
       entry.timer = setInterval(() => {
@@ -507,31 +634,43 @@ io.on('connection', (socket) => {
           return
         }
         if (stepSnakeGame(cur.state)) {
-          io.to(room).emit('game-state', serializeGame(cur))
+          recordGameHistory(room, cur)
+          io.to(room).emit('game-state', serializeGame(cur, room))
           if (cur.state.gameOver) clearGameTimer(room)
         }
       }, 160)
     }
-    io.to(room).emit('game-state', serializeGame(entry))
+    io.to(room).emit('game-state', serializeGame(entry, room))
+  })
+
+  socket.on('game-continue', (data) => {
+    const room = socket.data.room
+    if (!room || data?.room !== room) return
+    clearGameTimer(room)
+    roomGames.delete(room)
+    io.to(room).emit('game-state', null)
   })
 
   socket.on('game-kick', (data) => {
     const room = socket.data.room
     if (!room || data?.room !== room) return
-    if (roomOwners.get(room) !== socket.id) return
     const entry = roomGames.get(room)
-    if (!entry || !data.targetId) return
+    if (!entry || !data.targetId || entry.starterId !== socket.id) return
     entry.lobby = entry.lobby.filter((p) => p.id !== data.targetId)
-    if (entry.state) {
+    if (entry.lobby.length < 2) {
+      entry.state = null
+    } else if (entry.state) {
       entry.state = createGameState(entry.type, entry.lobby)
     }
-    io.to(room).emit('game-state', serializeGame(entry))
+    io.to(room).emit('game-state', serializeGame(entry, room))
   })
 
   socket.on('game-end', (data) => {
     const room = socket.data.room
     if (!room || data?.room !== room) return
-    if (roomOwners.get(room) !== socket.id) return
+    const entry = roomGames.get(room)
+    if (!entry) return
+    if (entry.starterId !== socket.id && roomOwners.get(room) !== socket.id) return
     clearGameTimer(room)
     roomGames.delete(room)
     io.to(room).emit('game-state', null)
@@ -572,8 +711,10 @@ io.on('connection', (socket) => {
       }
 
       if (rooms.get(room).size === 0) {
+        clearTogetherTimer(room)
         clearGameTimer(room)
         roomGames.delete(room)
+        roomGameHistory.delete(room)
         roomTogether.delete(room)
         roomOwners.delete(room)
         rooms.delete(room)

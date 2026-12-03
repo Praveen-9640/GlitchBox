@@ -1,8 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react'
-import { Crown, Dice5, RotateCcw, Trophy, Users, X } from 'lucide-react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { Crown, Dice5, RotateCcw, Trophy, Users, X, ArrowRight } from 'lucide-react'
 
 const GAME_LIST = [
   { id: 'chess', label: 'Chess', desc: '2 players + spectators' },
+  { id: 'checkers', label: 'Checkers', desc: '2 players, diagonal & jumps' },
   { id: 'carrom', label: 'Carrom', desc: '2–4 players, physics board' },
   { id: 'ttt', label: 'Tic-Tac-Toe (XOX)', desc: '2 players, quick match' },
   { id: 'snakes', label: 'Snakes & Ladders', desc: '2–4 players, dice board' },
@@ -16,7 +17,107 @@ const CHESS_GLYPHS = {
 
 const TOKEN_COLORS = ['#EAAA00', '#38BDF8', '#FB7185', '#4ADE80']
 
-export default function MultiplayerGames({ socket, roomCode, myId, isOwner, gameState }) {
+// Client-side legal move preview matching server/games.js
+function inBounds(r, c) { return r >= 0 && r < 8 && c >= 0 && c < 8 }
+function canPseudo(board, fr, fc, tr, tc, attackOnly = false) {
+  if (!inBounds(fr, fc) || !inBounds(tr, tc) || (fr === tr && fc === tc)) return false
+  const p = board[fr][fc]
+  if (!p) return false
+  const color = p[0], kind = p[1], target = board[tr][tc]
+  if (target && target[0] === color) return false
+  const dr = tr - fr, dc = tc - fc, adr = Math.abs(dr), adc = Math.abs(dc)
+  if (kind === 'P') {
+    const dir = color === 'w' ? -1 : 1, startRow = color === 'w' ? 6 : 1
+    if (adc === 1 && dr === dir) return attackOnly || Boolean(target && target[0] !== color)
+    if (attackOnly) return false
+    if (dc === 0 && dr === dir && !target) return true
+    if (dc === 0 && fr === startRow && dr === 2 * dir && !target && !board[fr + dir][fc]) return true
+    return false
+  }
+  if (kind === 'N') return (adr === 2 && adc === 1) || (adr === 1 && adc === 2)
+  if (kind === 'K') return adr <= 1 && adc <= 1
+  if (kind === 'R' || kind === 'B' || kind === 'Q') {
+    const isS = dr === 0 || dc === 0, isD = adr === adc
+    if (kind === 'R' && !isS) return false
+    if (kind === 'B' && !isD) return false
+    if (kind === 'Q' && !isS && !isD) return false
+    const sr = Math.sign(dr), sc = Math.sign(dc)
+    let r = fr + sr, c = fc + sc
+    while (r !== tr || c !== tc) {
+      if (board[r][c]) return false
+      r += sr; c += sc
+    }
+    return true
+  }
+  return false
+}
+
+function getLegalChessTargets(board, fr, fc, color) {
+  const res = []
+  const p = board?.[fr]?.[fc]
+  if (!p || p[0] !== color) return res
+  const opp = color === 'w' ? 'b' : 'w'
+  for (let tr = 0; tr < 8; tr++) {
+    for (let tc = 0; tc < 8; tc++) {
+      if (!canPseudo(board, fr, fc, tr, tc, false)) continue
+      const copy = board.map((row) => [...row])
+      copy[tr][tc] = p
+      copy[fr][fc] = null
+      let kr = -1, kc = -1
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          if (copy[r][c] === `${color}K`) { kr = r; kc = c }
+        }
+      }
+      if (kr < 0) continue
+      let attacked = false
+      for (let r = 0; r < 8 && !attacked; r++) {
+        for (let c = 0; c < 8 && !attacked; c++) {
+          if (copy[r][c]?.[0] === opp && canPseudo(copy, r, c, kr, kc, true)) attacked = true
+        }
+      }
+      if (!attacked) res.push({ r: tr, c: tc, capture: Boolean(board[tr][tc]) })
+    }
+  }
+  return res
+}
+
+function getCheckersTargets(board, fr, fc, color, mustJumpFrom) {
+  const p = board?.[fr]?.[fc]
+  if (!p || p[0] !== color) return []
+  if (mustJumpFrom && (mustJumpFrom[0] !== fr || mustJumpFrom[1] !== fc)) return []
+  let anyCap = false
+  const capsFor = (r, c) => {
+    const pc = board[r][c]
+    const isK = pc[1] === 'K'
+    const dirs = isK ? [[-1, -1], [-1, 1], [1, -1], [1, 1]] : pc[0] === 'r' ? [[-1, -1], [-1, 1]] : [[1, -1], [1, 1]]
+    const out = []
+    for (const [dr, dc] of dirs) {
+      const nr = r + dr, nc = c + dc, jr = nr + dr, jc = nc + dc
+      if (inBounds(jr, jc) && board[nr][nc] && board[nr][nc][0] !== pc[0] && !board[jr][jc]) {
+        out.push({ r: jr, c: jc, capture: true })
+      }
+    }
+    return out
+  }
+  for (let r = 0; r < 8 && !anyCap; r++) {
+    for (let c = 0; c < 8 && !anyCap; c++) {
+      if (board[r][c]?.[0] === color && capsFor(r, c).length > 0) anyCap = true
+    }
+  }
+  const captures = capsFor(fr, fc)
+  if (anyCap) return captures
+  const isK = p[1] === 'K'
+  const dirs = isK ? [[-1, -1], [-1, 1], [1, -1], [1, 1]] : color === 'r' ? [[-1, -1], [-1, 1]] : [[1, -1], [1, 1]]
+  const moves = []
+  for (const [dr, dc] of dirs) {
+    const nr = fr + dr, nc = fc + dc
+    if (inBounds(nr, nc) && !board[nr][nc]) moves.push({ r: nr, c: nc, capture: false })
+  }
+  return moves
+}
+
+export default function MultiplayerGames({ socket, roomCode, myId, gameState, gameError }) {
   const [selectedSquare, setSelectedSquare] = useState(null)
   const [carromAngle, setCarromAngle] = useState(-Math.PI / 2)
   const [carromPower, setCarromPower] = useState(14)
@@ -26,10 +127,11 @@ export default function MultiplayerGames({ socket, roomCode, myId, isOwner, game
   const activeType = gameState?.type
   const state = gameState?.state
   const lobby = gameState?.lobby || []
+  const history = gameState?.history || []
 
   useEffect(() => {
     setSelectedSquare(null)
-  }, [activeType, state?.turn, state?.winner])
+  }, [activeType, state?.turn, state?.winner, state?.mustJumpFrom])
 
   // Keyboard controls for Multiplayer Snake
   useEffect(() => {
@@ -50,16 +152,37 @@ export default function MultiplayerGames({ socket, roomCode, myId, isOwner, game
     return () => window.removeEventListener('keydown', onKey)
   }, [socket, roomCode, state?.type, state?.gameOver])
 
-  // Render Carrom canvas
+  const chessLegalTargets = useMemo(() => {
+    if (state?.type !== 'chess' || !selectedSquare) return []
+    const myColor = state.players.find((p) => p.id === myId)?.color
+    if (!myColor || myColor !== state.turn) return []
+    return getLegalChessTargets(state.board, selectedSquare[0], selectedSquare[1], myColor)
+  }, [state, selectedSquare, myId])
+
+  const checkersLegalTargets = useMemo(() => {
+    if (state?.type !== 'checkers' || !selectedSquare) return []
+    const myColor = state.players.find((p) => p.id === myId)?.color
+    if (!myColor || myColor !== state.turn) return []
+    return getCheckersTargets(state.board, selectedSquare[0], selectedSquare[1], myColor, state.mustJumpFrom)
+  }, [state, selectedSquare, myId])
+
+  // Render Carrom canvas rotated from the current player's perspective
+  const myCarromPlayer = state?.type === 'carrom' ? state.players.find((p) => p.id === myId) : null
+  const flipCarrom = Boolean(myCarromPlayer && myCarromPlayer.side % 2 === 1)
+
   useEffect(() => {
     if (state?.type !== 'carrom') return
     const canvas = carromCanvasRef.current
     if (!canvas) return
     const ctx = canvas.getContext('2d')
     const W = 400
+    ctx.save()
     ctx.clearRect(0, 0, W, W)
+    if (flipCarrom) {
+      ctx.translate(W, W)
+      ctx.rotate(Math.PI)
+    }
 
-    // Wood frame & playing surface
     ctx.fillStyle = '#5C3824'
     ctx.fillRect(0, 0, W, W)
     ctx.fillStyle = '#E8D5B5'
@@ -68,13 +191,11 @@ export default function MultiplayerGames({ socket, roomCode, myId, isOwner, game
     ctx.lineWidth = 2
     ctx.strokeRect(56, 56, W - 112, W - 112)
 
-    // Center circle
     ctx.beginPath()
     ctx.arc(200, 200, 48, 0, Math.PI * 2)
     ctx.strokeStyle = '#B84A39'
     ctx.stroke()
 
-    // 4 Corner pockets
     ;[[24, 24], [376, 24], [24, 376], [376, 376]].forEach(([px, py]) => {
       ctx.beginPath()
       ctx.arc(px, py, 16, 0, Math.PI * 2)
@@ -82,7 +203,6 @@ export default function MultiplayerGames({ socket, roomCode, myId, isOwner, game
       ctx.fill()
     })
 
-    // Coins
     ;(state.pieces || []).forEach((p) => {
       if (p.pocketed) return
       ctx.beginPath()
@@ -94,7 +214,6 @@ export default function MultiplayerGames({ socket, roomCode, myId, isOwner, game
       ctx.stroke()
     })
 
-    // Striker preview + aim line for current player
     const curPlayer = state.players?.[state.turnIndex]
     const sy = curPlayer?.side % 2 === 0 ? 338 : 62
     const sx = state.strikerX || 200
@@ -107,15 +226,17 @@ export default function MultiplayerGames({ socket, roomCode, myId, isOwner, game
     ctx.stroke()
 
     if (curPlayer?.id === myId && !state.winner) {
+      const worldAngle = curPlayer.side % 2 === 0 ? carromAngle : -carromAngle
       ctx.beginPath()
       ctx.moveTo(sx, sy)
-      ctx.lineTo(sx + Math.cos(carromAngle) * (24 + carromPower * 3), sy + Math.sin(carromAngle) * (24 + carromPower * 3))
-      ctx.strokeStyle = 'rgba(217, 38, 82, 0.8)'
+      ctx.lineTo(sx + Math.cos(worldAngle) * (24 + carromPower * 3), sy + Math.sin(worldAngle) * (24 + carromPower * 3))
+      ctx.strokeStyle = 'rgba(217, 38, 82, 0.85)'
       ctx.setLineDash([4, 4])
       ctx.stroke()
       ctx.setLineDash([])
     }
-  }, [state, myId, carromAngle, carromPower])
+    ctx.restore()
+  }, [state, myId, flipCarrom, carromAngle, carromPower])
 
   // Render Snake Game canvas
   useEffect(() => {
@@ -158,6 +279,7 @@ export default function MultiplayerGames({ socket, roomCode, myId, isOwner, game
   const emitJoin = (type) => socket?.emit('game-join', { room: roomCode, type })
   const emitStart = (type) => socket?.emit('game-start', { room: roomCode, type })
   const emitReset = () => socket?.emit('game-reset', { room: roomCode })
+  const emitContinue = () => socket?.emit('game-continue', { room: roomCode })
   const emitEnd = () => socket?.emit('game-end', { room: roomCode })
   const emitKick = (targetId) => socket?.emit('game-kick', { room: roomCode, targetId })
 
@@ -166,8 +288,9 @@ export default function MultiplayerGames({ socket, roomCode, myId, isOwner, game
       <div className="ts-games-picker">
         <div className="ts-section-head">
           <h3>Multiplayer Games</h3>
-          <span>Choose a game to play together in real time</span>
+          <span>Minimum 2 players required to start a match</span>
         </div>
+        {gameError && <div className="ts-notice error">{gameError}</div>}
         <div className="ts-games-grid">
           {GAME_LIST.map((g) => (
             <div key={g.id} className="ts-game-card">
@@ -186,18 +309,36 @@ export default function MultiplayerGames({ socket, roomCode, myId, isOwner, game
             </div>
           ))}
         </div>
+        {history.length > 0 && (
+          <div className="ts-history-box">
+            <strong>Recent Room Results</strong>
+            <ul>
+              {history.slice(0, 5).map((h, i) => (
+                <li key={i}>{h.label}: Winner <b>{h.winner}</b></li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
     )
   }
 
   const gameMeta = GAME_LIST.find((g) => g.id === activeType)
+  const isFinished = Boolean(state && (state.winner || state.draw || state.gameOver))
+  const isStarter = gameState?.starterId === myId
+
+  // Chess & Checkers orientation by player's assigned color
+  const myChessColor = state?.type === 'chess' ? state.players.find((p) => p.id === myId)?.color : null
+  const flipChess = myChessColor === 'b'
+  const myCheckersColor = state?.type === 'checkers' ? state.players.find((p) => p.id === myId)?.color : null
+  const flipCheckers = myCheckersColor === 'b'
 
   return (
     <div className="ts-game-stage">
       <div className="ts-game-bar">
         <div className="ts-game-title">
           <strong>{gameMeta?.label || activeType}</strong>
-          <span className="ts-game-status">{state?.status || `Lobby: ${lobby.length} player(s) ready`}</span>
+          <span className="ts-game-status">{state?.status || `Lobby: ${lobby.length} player(s) joined (need at least 2)`}</span>
         </div>
         <div className="ts-game-controls">
           {!lobby.some((p) => p.id === myId) && (
@@ -206,23 +347,22 @@ export default function MultiplayerGames({ socket, roomCode, myId, isOwner, game
             </button>
           )}
           <button type="button" className="secondary" onClick={() => (state ? emitReset() : emitStart(activeType))}>
-            <RotateCcw size={14} /> {state ? 'Restart' : 'Start Game'}
+            <RotateCcw size={14} /> {state ? 'Restart' : 'Start Match'}
           </button>
-          {isOwner && (
-            <button type="button" className="secondary" onClick={emitEnd}>
-              <X size={14} /> End Game
-            </button>
-          )}
+          <button type="button" className="secondary" onClick={emitContinue}>
+            <X size={14} /> Back to Games
+          </button>
         </div>
       </div>
 
-      {/* Lobby / Player Badges */}
+      {gameError && <div className="ts-notice error">{gameError}</div>}
+
       <div className="ts-player-strip">
         {lobby.map((p, idx) => (
           <span key={p.id} className="ts-player-pill">
             <i style={{ background: TOKEN_COLORS[idx % TOKEN_COLORS.length] }} />
             {p.name}{p.id === myId ? ' (You)' : ''}
-            {isOwner && p.id !== myId && (
+            {isStarter && p.id !== myId && (
               <button type="button" className="ts-kick-btn" title="Remove inactive player" onClick={() => emitKick(p.id)}>
                 ×
               </button>
@@ -231,8 +371,37 @@ export default function MultiplayerGames({ socket, roomCode, myId, isOwner, game
         ))}
       </div>
 
+      {/* WINNER SCOREBOARD */}
+      {isFinished && (
+        <div className="ts-scoreboard-card">
+          <div className="ts-scoreboard-head">
+            <Trophy size={22} />
+            <div>
+              <strong>{state.draw ? 'Match Draw!' : `Winner: ${state.winner}`}</strong>
+              <span>{gameMeta?.label}</span>
+            </div>
+          </div>
+          <div className="ts-scoreboard-rows">
+            {(state.players || state.snakes || lobby).map((p, idx) => (
+              <div key={p.id || idx} className="ts-scoreboard-row">
+                <span>{p.name}</span>
+                <span>{p.score !== undefined ? `${p.score} pts` : p.name === state.winner ? 'Winner' : 'Played'}</span>
+              </div>
+            ))}
+          </div>
+          <div className="ts-scoreboard-actions">
+            <button type="button" className="primary" onClick={emitReset}>
+              <RotateCcw size={14} /> Play Again
+            </button>
+            <button type="button" className="secondary" onClick={emitContinue}>
+              Continue <ArrowRight size={14} />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* TIC-TAC-TOE */}
-      {state?.type === 'ttt' && (
+      {state?.type === 'ttt' && !isFinished && (
         <div className="ts-ttt-wrap">
           <div className="ts-ttt-grid">
             {state.board.map((cell, i) => (
@@ -246,55 +415,54 @@ export default function MultiplayerGames({ socket, roomCode, myId, isOwner, game
               </button>
             ))}
           </div>
-          {(state.winner || state.draw) && (
-            <button type="button" className="primary" onClick={emitReset}>
-              <Trophy size={15} /> Rematch
-            </button>
-          )}
         </div>
       )}
 
-      {/* CHESS */}
-      {state?.type === 'chess' && (
+      {/* CHESS (Rotated per player color + Large Pieces + Legal Move Dots) */}
+      {state?.type === 'chess' && !isFinished && (
         <div className="ts-chess-wrap">
           <div className="ts-chess-board">
-            {state.board.map((row, r) =>
-              row.map((piece, c) => {
-                const isDark = (r + c) % 2 === 1
-                const isSelected = selectedSquare?.[0] === r && selectedSquare?.[1] === c
-                const isLast =
-                  (state.lastMove?.from?.[0] === r && state.lastMove?.from?.[1] === c) ||
-                  (state.lastMove?.to?.[0] === r && state.lastMove?.to?.[1] === c)
-                const myColor = state.players.find((p) => p.id === myId)?.color
-                return (
-                  <button
-                    key={`${r}-${c}`}
-                    type="button"
-                    className={`ts-chess-sq ${isDark ? 'dark' : 'light'} ${isSelected ? 'selected' : ''} ${isLast ? 'last' : ''}`}
-                    onClick={() => {
-                      if (!myColor || myColor !== state.turn || state.winner || state.draw) return
-                      if (selectedSquare) {
-                        if (selectedSquare[0] === r && selectedSquare[1] === c) {
-                          setSelectedSquare(null)
-                        } else if (piece && piece[0] === myColor) {
-                          setSelectedSquare([r, c])
-                        } else {
-                          socket?.emit('game-action', {
-                            room: roomCode,
-                            action: { from: selectedSquare, to: [r, c] },
-                          })
-                          setSelectedSquare(null)
-                        }
-                      } else if (piece && piece[0] === myColor) {
+            {Array.from({ length: 64 }, (_, idx) => {
+              const dispR = Math.floor(idx / 8)
+              const dispC = idx % 8
+              const r = flipChess ? 7 - dispR : dispR
+              const c = flipChess ? 7 - dispC : dispC
+              const piece = state.board[r][c]
+              const isDark = (r + c) % 2 === 1
+              const isSelected = selectedSquare?.[0] === r && selectedSquare?.[1] === c
+              const isLast =
+                (state.lastMove?.from?.[0] === r && state.lastMove?.from?.[1] === c) ||
+                (state.lastMove?.to?.[0] === r && state.lastMove?.to?.[1] === c)
+              const legal = chessLegalTargets.find((t) => t.r === r && t.c === c)
+              return (
+                <button
+                  key={`${r}-${c}`}
+                  type="button"
+                  className={`ts-chess-sq ${isDark ? 'dark' : 'light'} ${isSelected ? 'selected' : ''} ${isLast ? 'last' : ''} ${legal?.capture ? 'legal-capture' : ''}`}
+                  onClick={() => {
+                    if (!myChessColor || myChessColor !== state.turn) return
+                    if (selectedSquare) {
+                      if (selectedSquare[0] === r && selectedSquare[1] === c) {
+                        setSelectedSquare(null)
+                      } else if (piece && piece[0] === myChessColor) {
                         setSelectedSquare([r, c])
+                      } else if (legal) {
+                        socket?.emit('game-action', {
+                          room: roomCode,
+                          action: { from: selectedSquare, to: [r, c] },
+                        })
+                        setSelectedSquare(null)
                       }
-                    }}
-                  >
-                    <span>{piece ? CHESS_GLYPHS[piece] : ''}</span>
-                  </button>
-                )
-              })
-            )}
+                    } else if (piece && piece[0] === myChessColor) {
+                      setSelectedSquare([r, c])
+                    }
+                  }}
+                >
+                  <span>{piece ? CHESS_GLYPHS[piece] : ''}</span>
+                  {legal && !legal.capture && <i className="ts-legal-dot" />}
+                </button>
+              )
+            })}
           </div>
           <div className="ts-chess-legend">
             {state.players.map((p) => (
@@ -302,13 +470,67 @@ export default function MultiplayerGames({ socket, roomCode, myId, isOwner, game
                 <Crown size={13} /> {p.color === 'w' ? 'White' : 'Black'}: {p.name}
               </span>
             ))}
-            {!state.players.some((p) => p.id === myId) && <span>Spectator mode</span>}
+            {!myChessColor && <span>Spectator mode</span>}
+          </div>
+        </div>
+      )}
+
+      {/* CHECKERS (Rotated per player color + Legal Move Dots) */}
+      {state?.type === 'checkers' && !isFinished && (
+        <div className="ts-chess-wrap">
+          <div className="ts-chess-board">
+            {Array.from({ length: 64 }, (_, idx) => {
+              const dispR = Math.floor(idx / 8)
+              const dispC = idx % 8
+              const r = flipCheckers ? 7 - dispR : dispR
+              const c = flipCheckers ? 7 - dispC : dispC
+              const piece = state.board[r][c]
+              const isDark = (r + c) % 2 === 1
+              const isSelected = selectedSquare?.[0] === r && selectedSquare?.[1] === c
+              const legal = checkersLegalTargets.find((t) => t.r === r && t.c === c)
+              return (
+                <button
+                  key={`${r}-${c}`}
+                  type="button"
+                  className={`ts-chess-sq ${isDark ? 'dark' : 'light'} ${isSelected ? 'selected' : ''} ${legal?.capture ? 'legal-capture' : ''}`}
+                  onClick={() => {
+                    if (!myCheckersColor || myCheckersColor !== state.turn) return
+                    if (selectedSquare && legal) {
+                      socket?.emit('game-action', {
+                        room: roomCode,
+                        action: { from: selectedSquare, to: [r, c] },
+                      })
+                      setSelectedSquare(null)
+                    } else if (piece && piece[0] === myCheckersColor) {
+                      setSelectedSquare([r, c])
+                    } else {
+                      setSelectedSquare(null)
+                    }
+                  }}
+                >
+                  {piece && (
+                    <span className={`ts-checker-disc ${piece[0] === 'r' ? 'red' : 'blk'}`}>
+                      {piece[1] === 'K' ? '♛' : ''}
+                    </span>
+                  )}
+                  {legal && !legal.capture && <i className="ts-legal-dot" />}
+                </button>
+              )
+            })}
+          </div>
+          <div className="ts-chess-legend">
+            {state.players.map((p) => (
+              <span key={p.id}>
+                {p.color === 'r' ? 'Red' : 'Dark'}: {p.name}
+              </span>
+            ))}
+            {!myCheckersColor && <span>Spectator mode</span>}
           </div>
         </div>
       )}
 
       {/* CARROM */}
-      {state?.type === 'carrom' && (
+      {state?.type === 'carrom' && !isFinished && (
         <div className="ts-carrom-wrap">
           <canvas ref={carromCanvasRef} width={400} height={400} className="ts-carrom-canvas" />
           <div className="ts-carrom-controls">
@@ -317,7 +539,7 @@ export default function MultiplayerGames({ socket, roomCode, myId, isOwner, game
                 <span key={p.id}>{p.name}: <b>{p.score}</b></span>
               ))}
             </div>
-            {state.players[state.turnIndex]?.id === myId && !state.winner && (
+            {state.players[state.turnIndex]?.id === myId && (
               <div className="ts-carrom-sliders">
                 <label>
                   Striker Pos
@@ -325,13 +547,14 @@ export default function MultiplayerGames({ socket, roomCode, myId, isOwner, game
                     type="range"
                     min="85"
                     max="315"
-                    value={state.strikerX}
-                    onChange={(e) =>
+                    value={flipCarrom ? 400 - state.strikerX : state.strikerX}
+                    onChange={(e) => {
+                      const v = Number(e.target.value)
                       socket?.emit('game-action', {
                         room: roomCode,
-                        action: { kind: 'aim', strikerX: Number(e.target.value) },
+                        action: { kind: 'aim', strikerX: flipCarrom ? 400 - v : v },
                       })
-                    }
+                    }}
                   />
                 </label>
                 <label>
@@ -379,7 +602,7 @@ export default function MultiplayerGames({ socket, roomCode, myId, isOwner, game
       )}
 
       {/* SNAKES & LADDERS */}
-      {state?.type === 'snakes' && (
+      {state?.type === 'snakes' && !isFinished && (
         <div className="ts-snakes-wrap">
           <div className="ts-snakes-board">
             {Array.from({ length: 100 }, (_, idx) => {
@@ -406,7 +629,7 @@ export default function MultiplayerGames({ socket, roomCode, myId, isOwner, game
           <div className="ts-snakes-side">
             <p>{state.lastEvent || 'Roll the dice to climb ladders and dodge snakes!'}</p>
             {state.lastRoll && <div className="ts-dice-badge">🎲 {state.lastRoll}</div>}
-            {state.players[state.turnIndex]?.id === myId && !state.winner && (
+            {state.players[state.turnIndex]?.id === myId && (
               <button
                 type="button"
                 className="primary"
@@ -420,7 +643,7 @@ export default function MultiplayerGames({ socket, roomCode, myId, isOwner, game
       )}
 
       {/* MULTIPLAYER SNAKE */}
-      {state?.type === 'snake' && (
+      {state?.type === 'snake' && !isFinished && (
         <div className="ts-snake-wrap">
           <canvas ref={snakeCanvasRef} width={432} height={324} className="ts-snake-canvas" />
           <div className="ts-snake-hud">

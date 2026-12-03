@@ -12,30 +12,11 @@ const num = (n, lo, hi) => {
   return Math.round(Math.min(hi, Math.max(lo, n)) * 100) / 100
 }
 
-function sanitizeHand(h) {
-  if (!h || typeof h !== 'object' || !h.p) return null
-  const f = Array.isArray(h.f) ? h.f : []
-  return {
-    p: 1,
-    x: Math.round(Math.min(1, Math.max(0, Number(h.x) || 0)) * 1000) / 1000,
-    y: Math.round(Math.min(1, Math.max(0, Number(h.y) || 0)) * 1000) / 1000,
-    r: num(h.r, -3.15, 3.15),
-    f: [
-      num(f[0], 0, 1),
-      num(f[1], 0, 1),
-      num(f[2], 0, 1),
-      num(f[3], 0, 1),
-      num(f[4], 0, 1)
-    ]
-  }
-}
-
 // Only animation parameters are accepted: never images, never arbitrary payloads.
 export function sanitizeAvatarState(d) {
   if (!d || typeof d !== 'object') return null
   if (!MODES.has(d.mode) || !AVATAR_IDS.includes(d.avatarId)) return null
   const p = d.p && typeof d.p === 'object' ? d.p : {}
-  const hands = d.hands && typeof d.hands === 'object' ? d.hands : null
   return {
     mode: d.mode,
     avatarId: d.avatarId,
@@ -52,11 +33,7 @@ export function sanitizeAvatarState(d) {
       pitch: num(p.pitch, -1, 1),
       posX: num(p.posX, -0.5, 0.5),
       posY: num(p.posY, -0.35, 0.35)
-    },
-    hands: hands ? {
-      left: sanitizeHand(hands.left),
-      right: sanitizeHand(hands.right)
-    } : undefined
+    }
   }
 }
 
@@ -103,5 +80,8 @@ export function sanitizeTogetherPayload(d) {
   if (d.url !== undefined && url === null) return null
   const playing = typeof d.playing === 'boolean' ? d.playing : undefined
   const volume = d.volume !== undefined ? num(d.volume, 0, 1) : undefined
-  return { tab, mode, url, playing, volume }
+  const currentTime = d.currentTime !== undefined ? num(d.currentTime, 0, 86400) : undefined
+  const title = typeof d.title === 'string' ? d.title.trim().slice(0, 120) : undefined
+  const artist = typeof d.artist === 'string' ? d.artist.trim().slice(0, 80) : undefined
+  return { tab, mode, url, playing, volume, currentTime, title, artist }
 }

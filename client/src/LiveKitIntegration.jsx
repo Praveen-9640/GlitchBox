@@ -19,6 +19,18 @@ async function getLiveKitClient() {
   }
 }
 
+function isScreenPublication(publication, LiveKit) {
+  const src = publication?.source
+  const name = String(publication?.trackName || '')
+  return (
+    src === LiveKit?.Track?.Source?.ScreenShare ||
+    src === LiveKit?.Track?.Source?.ScreenShareAudio ||
+    src === 'screen_share' ||
+    src === 'screen_share_audio' ||
+    name.startsWith('screen')
+  )
+}
+
 export function useLiveKit(roomCode, name, socketRef) {
   const [localStream, setLocalStream] = useState(null)
   const [localScreenStream, setLocalScreenStream] = useState(null)
@@ -261,10 +273,7 @@ export function useLiveKit(roomCode, name, socketRef) {
             publication.setVideoQuality(LiveKit.VideoQuality.HIGH)
           } catch {}
         }
-        const isScreen =
-          publication?.source === LiveKit.Track.Source.ScreenShare ||
-          publication?.source === LiveKit.Track.Source.ScreenShareAudio ||
-          String(publication?.trackName || '').startsWith('screen')
+        const isScreen = isScreenPublication(publication, LiveKit)
         const trackSid = publication.trackSid
         remoteTracksRef.current.forEach((value, key) => {
           if (
@@ -338,6 +347,7 @@ export function useLiveKit(roomCode, name, socketRef) {
               track: publication.track,
               participantIdentity: participant.identity,
               kind: publication.track.kind,
+              isScreenShare: isScreenPublication(publication, LiveKit),
               muted: Boolean(publication.isMuted)
             })
           } else if (typeof publication.setSubscribed === 'function' && !publication.isSubscribed) {
@@ -456,6 +466,7 @@ export function useLiveKit(roomCode, name, socketRef) {
                 track: publication.track,
                 participantIdentity: participant.identity,
                 kind: publication.track.kind,
+                isScreenShare: isScreenPublication(publication, LiveKit),
                 muted: Boolean(publication.isMuted)
               })
             } else if (typeof publication.setSubscribed === 'function' && !publication.isSubscribed) {
@@ -651,7 +662,7 @@ export function useLiveKit(roomCode, name, socketRef) {
     if (isMountedRef.current) setLocalScreenStream(null)
   }, [])
 
-  const startScreenShare = useCallback(async () => {
+  const startScreenShare = useCallback(async (onEnded) => {
     const room = roomRef.current
     if (!room || !navigator.mediaDevices?.getDisplayMedia) {
       return { ok: false, error: 'Screen sharing is not supported in this browser or room is not connected.' }
@@ -674,6 +685,7 @@ export function useLiveKit(roomCode, name, socketRef) {
         })
         videoTrack.onended = () => {
           stopScreenShare()
+          if (typeof onEnded === 'function') onEnded()
         }
       }
       if (audioTrack) {

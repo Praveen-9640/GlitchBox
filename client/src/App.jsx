@@ -4,14 +4,11 @@ import Avatar, { AVATARS, NEUTRAL } from './Avatar.jsx'
 import { useLiveKit } from './LiveKitIntegration'
 import {
   FaceLandmarker,
-  HandLandmarker,
   FilesetResolver
 } from '@mediapipe/tasks-vision'
-import HandRenderer from './HandRenderer'
 import { getBackendUrl } from './config'
 import { Copy, Send, Sparkles, MessageCircle, Mic, MicOff, Plus, LogIn, ShieldCheck, Smile, Users, Video, VideoOff, MoreVertical, Check, Palette, Layers, Crown, UserMinus } from 'lucide-react'
 import { BACKGROUND_OPTIONS, AVATAR_BACKGROUND_OPTIONS, FILTER_OPTIONS, createCameraEffectProcessor } from './cameraEffects.js'
-import { mapHandsToAvatarSlots, smoothHandPose } from './handPose.js'
 import { WEBSITE_THEMES, getSavedTheme, applyWebsiteTheme } from './themes.js'
 import TogetherSpace from './TogetherSpace.jsx'
 
@@ -145,7 +142,7 @@ function RemoteVideoTile({ p, stream, audioStream, avatar, cameraState }) {
               transform: `translate3d(${posX * 14}%, ${posY * 10}%, 0)`
             }}
           >
-            <Avatar avatarId={avatar.avatarId} params={{ ...remoteParams, yaw: avatar.yaw ?? remoteParams.yaw ?? 0, pitch: avatar.pitch ?? remoteParams.pitch ?? 0 }} hands={avatar?.hands} />
+            <Avatar avatarId={avatar.avatarId} params={{ ...remoteParams, yaw: avatar.yaw ?? remoteParams.yaw ?? 0, pitch: avatar.pitch ?? remoteParams.pitch ?? 0 }} />
           </div>
         </div>
       ) : stream ? (
@@ -221,23 +218,20 @@ export default function App() {
   const [avatarMenuOpen, setAvatarMenuOpen] = useState(false)
   const [avatarMenuSection, setAvatarMenuSection] = useState(null) // null | 'backgrounds'
   const [funTip, setFunTip] = useState(null) // null | 'mode' | 'sens'
-  const [localHands, setLocalHands] = useState({ left: null, right: null })
   const [themeId, setThemeId] = useState(() => getSavedTheme())
   const [themeMenuOpen, setThemeMenuOpen] = useState(false)
   const [isRoomOwner, setIsRoomOwner] = useState(false)
   const [togetherOpen, setTogetherOpen] = useState(false)
   const [togetherState, setTogetherState] = useState(null)
   const [gameState, setGameState] = useState(null)
+  const [gameError, setGameError] = useState('')
+  const [returnHint, setReturnHint] = useState('')
   const [effectsOn, setEffectsOn] = useState(true)
   const [sensitivity, setSensitivity] = useState(1)
   const [localParams, setLocalParams] = useState(NEUTRAL)
   const [audioLevel, setAudioLevel] = useState(0)
   const [remoteAvatars, setRemoteAvatars] = useState({})
   const [fx, setFx] = useState(null)
-  const [handCount, setHandCount] = useState(0)
-  const [handGesture, setHandGesture] = useState(null)
-  const [handedness, setHandedness] = useState('right')
-  const [handLandmarks, setHandLandmarks] = useState([])
   const reactionRefsRef = useRef({})
   // === CONNECTION STATE TRACKING (PART 2 FIX) ===
   // Track explicit connection state rather than just conditional rendering.
@@ -261,7 +255,6 @@ export default function App() {
   const avatarMenuRef = useRef(null)
   const avatarFileInputRef = useRef(null)
   const customAvatarBgImgRef = useRef(null)
-  const handsRef = useRef({ left: null, right: null })
   const funTipTimerRef = useRef(null)
   const themeMenuRef = useRef(null)
   const userToggledCameraOffRef = useRef(false)
@@ -318,7 +311,6 @@ export default function App() {
   const livekitLocalTracksRef = useRef(new Map()) // trackKind -> { track, enabled }
   const analyserRef = useRef(null)
   const landmarkerRef = useRef(null)
-  const handLandmarkerRef = useRef(null)
   const lastReactionRef = useRef({
     expression: 0,
     blink: 0
@@ -327,10 +319,6 @@ export default function App() {
   const cameraRequestRef = useRef(0)
   const micOnRef = useRef(true)
   const participantsRef = useRef([])
-  const handGestureRef = useRef(null)
-  const handednessRef = useRef('right')
-  const handCountRef = useRef(0)
-  const hadHandsRef = useRef(false)
   const audioBufferRef = useRef(null)
 
   // Persist session preferences & chat history per room
@@ -505,7 +493,7 @@ export default function App() {
     socket.on('avatar-state', d => {
       setRemoteAvatars(prev => ({
         ...prev,
-        [d.id]: { mode: d.mode, avatarId: d.avatarId, bg: d.bg, p: d.p, hands: d.hands }
+        [d.id]: { mode: d.mode, avatarId: d.avatarId, bg: d.bg, p: d.p }
       }))
     })
 
@@ -547,17 +535,23 @@ export default function App() {
 
     socket.on('together-state', (state) => {
       setTogetherState(state)
-      if (state?.active) setTogetherOpen(true)
+      if (state?.active && !state?.wasClosedLocally) setTogetherOpen(true)
       else if (state && state.active === false && !state.pendingRequest) setTogetherOpen(false)
     })
 
-    socket.on('together-denied', () => {
-      setStatus('Room owner declined the Together Space request.')
+    socket.on('together-denied', (payload) => {
+      setStatus(`${payload?.by || 'A participant'} declined the Together Space request.`)
     })
 
     socket.on('game-state', (state) => {
       setGameState(state)
+      setGameError('')
       if (state) setTogetherOpen(true)
+    })
+
+    socket.on('game-error', (err) => {
+      setGameError(err?.message || 'Unable to start game')
+      setTimeout(() => setGameError(''), 4000)
     })
   }
 
@@ -604,11 +598,6 @@ export default function App() {
       landmarkerRef.current = null
 
       try {
-        handLandmarkerRef.current?.close()
-      } catch {}
-      handLandmarkerRef.current = null
-
-      try {
         // Disconnect LiveKit and stop all local tracks
         stopLiveKit()
       } catch (err) {
@@ -628,6 +617,8 @@ export default function App() {
       setTogetherOpen(false)
       setTogetherState(null)
       setGameState(null)
+      setGameError('')
+      setReturnHint('')
       setThemeMenuOpen(false)
       stopScreenShare?.().catch?.(() => {})
 
@@ -656,8 +647,6 @@ export default function App() {
         setCustomAvatarBgUrl(null)
       }
       customAvatarBgImgRef.current = null
-      handsRef.current = { left: null, right: null }
-      setLocalHands({ left: null, right: null })
       userToggledCameraOffRef.current = false
       setMessages([])
       setRemoteAvatars({})
@@ -667,9 +656,6 @@ export default function App() {
       setFx(null)
       setLocalParams(NEUTRAL)
       paramsRef.current = NEUTRAL
-      setHandLandmarks([])
-      setHandCount(0)
-      setHandGesture(null)
       reactionRefsRef.current = {}
       setStatus('Ready when you are')
       messageIdCounter = 0 // reset for fresh room
@@ -739,10 +725,7 @@ export default function App() {
       mode: extra.mode ?? modeRef.current,
       avatarId: extra.avatarId ?? avatarRef.current,
       bg: extra.bg ?? avatarBgRef.current,
-      p: extra.p ?? paramsRef.current,
-      hands: extra.hands ?? handsRef.current,
-      handGesture: extra.handGesture ?? handGestureRef.current,
-      handedness: extra.handedness ?? handednessRef.current
+      p: extra.p ?? paramsRef.current
     }
     socketRef.current.emit('avatar-state', data)
   }
@@ -836,8 +819,6 @@ export default function App() {
     setCameraOn(false)
     setAnalysisOn(false)
     setAudioLevel(0)
-    setHandCount(0)
-    setHandGesture(null)
     setStatus('Camera is off')
   }
 
@@ -1050,7 +1031,7 @@ export default function App() {
 
     analysisLoadingRef.current = true
     try {
-      setStatus('Loading face and hand tracking…')
+      setStatus('Loading face tracking…')
 
       const vision = await FilesetResolver.forVisionTasks(
         'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm'
@@ -1067,44 +1048,21 @@ export default function App() {
         outputFaceBlendshapes: true
       }
 
-      const handOptions = {
-        baseOptions: {
-          modelAssetPath:
-            'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
-          delegate: 'GPU'
-        },
-        runningMode: 'VIDEO',
-        numHands: 2,
-        minHandDetectionConfidence: 0.4,
-        minHandPresenceConfidence: 0.4,
-        minTrackingConfidence: 0.4
-      }
-
       // Try GPU first, then CPU if GPU initialization fails
       try {
         landmarkerRef.current = await FaceLandmarker.createFromOptions(vision, faceOptions)
-        handLandmarkerRef.current = await HandLandmarker.createFromOptions(vision, handOptions)
       } catch (gpuError) {
         console.warn('GPU tracking unavailable. Trying CPU.', gpuError)
 
         landmarkerRef.current?.close()
-        handLandmarkerRef.current?.close()
-
         landmarkerRef.current = null
-        handLandmarkerRef.current = null
 
         const cpuFaceOptions = {
           ...faceOptions,
           baseOptions: { ...faceOptions.baseOptions, delegate: 'CPU' }
         }
 
-        const cpuHandOptions = {
-          ...handOptions,
-          baseOptions: { ...handOptions.baseOptions, delegate: 'CPU' }
-        }
-
         landmarkerRef.current = await FaceLandmarker.createFromOptions(vision, cpuFaceOptions)
-        handLandmarkerRef.current = await HandLandmarker.createFromOptions(vision, cpuHandOptions)
       }
 
       // Audio analysis for talking animation
@@ -1127,14 +1085,12 @@ export default function App() {
 
       setAnalysisOn(true)
       setMode('interactive')
-      setStatus('Face and hand tracking enabled!')
+      setStatus('Face tracking enabled!')
     } catch (error) {
       console.error('MediaPipe initialization failed:', error)
 
       landmarkerRef.current?.close()
-      handLandmarkerRef.current?.close()
       landmarkerRef.current = null
-      handLandmarkerRef.current = null
 
       setAnalysisOn(false)
       setStatus('Tracking failed to load. Check your internet connection.')
@@ -1186,7 +1142,6 @@ export default function App() {
       fxProcessorRef.current = null
       socketRef.current?.disconnect()
       landmarkerRef.current?.close()
-      handLandmarkerRef.current?.close()
       if (audioContextRef.current) {
         audioContextRef.current.close().catch(console.warn)
         audioContextRef.current = null
@@ -1415,24 +1370,15 @@ export default function App() {
   useEffect(() => {
     if (!analysisOn) {
       paramsRef.current = NEUTRAL
-      handGestureRef.current = null
-      handCountRef.current = 0
-      hadHandsRef.current = false
       setLocalParams(NEUTRAL)
-      setHandCount(0)
-      setHandGesture(null)
-      setHandLandmarks([])
       return
     }
 
     let cancelled = false
     let rafId = null
     let lastFaceVideoTime = -1
-    let lastHandVideoTime = -1
     let lastFaceTime = 0
-    let lastHandTime = 0
     let lastFaceTs = 0
-    let lastHandTs = 0
     let lastRenderTime = 0
     let lastSendTime = 0
     const faceCategories = {}
@@ -1443,7 +1389,6 @@ export default function App() {
 
       const video = videoRef.current
       const faceDetector = landmarkerRef.current
-      const handDetector = handLandmarkerRef.current
 
       if (!video || video.readyState < 2 || video.videoWidth === 0) {
         return
@@ -1456,14 +1401,8 @@ export default function App() {
         videoTime !== lastFaceVideoTime &&
         timestamp - lastFaceTime >= 45
       )
-      const shouldRunHand = Boolean(
-        handDetector &&
-        videoTime !== lastHandVideoTime &&
-        timestamp - lastHandTime >= 65 &&
-        (!shouldRunFace || timestamp - lastHandTime >= 110)
-      )
 
-      if (!shouldRunFace && !shouldRunHand) {
+      if (!shouldRunFace) {
         return
       }
 
@@ -1639,107 +1578,7 @@ export default function App() {
         }
       }
 
-      // --- 3. HAND TRACKING ---
-      if (shouldRunHand) {
-        lastHandVideoTime = videoTime
-        lastHandTime = timestamp
-        lastHandTs = Math.max(lastHandTs + 1, Math.round(timestamp))
-
-        let hands = []
-        let detectedGesture = null
-        let detectedHandCount = 0
-        let detectedHandedness = handednessRef.current
-        let nextHands = { left: null, right: null }
-
-        try {
-          const handResult = handDetector.detectForVideo(video, lastHandTs)
-          hands = handResult.handLandmarks || []
-
-          const handednessList = handResult.handedness || []
-          detectedHandCount = hands.length
-          const mappedHands = mapHandsToAvatarSlots(hands, handednessList)
-          nextHands = {
-            left: smoothHandPose(handsRef.current.left, mappedHands.left),
-            right: smoothHandPose(handsRef.current.right, mappedHands.right)
-          }
-
-          const gestures = []
-          for (let index = 0; index < hands.length; index++) {
-            const landmarks = hands[index]
-            const handednessInfo = handednessList[index]?.[0]
-            const label = handednessInfo?.categoryName?.toLowerCase() || 'right'
-            detectedHandedness = label
-
-            const fingerTips = [8, 12, 16, 20]
-            const fingerPips = [6, 10, 14, 18]
-            const fingersRaised = fingerTips.map((tip, i) => {
-              return landmarks[tip].y < landmarks[fingerPips[i]].y - 0.04
-            })
-
-            const indexUp = fingersRaised[0]
-            const middleUp = fingersRaised[1]
-            const ringUp = fingersRaised[2]
-            const pinkyUp = fingersRaised[3]
-
-            const thumbTip = landmarks[4]
-            const thumbIP = landmarks[3]
-            const thumbUp =
-              label === 'right'
-                ? thumbTip.x < thumbIP.x - 0.04
-                : thumbTip.x > thumbIP.x + 0.04
-
-            const raisedCount = fingersRaised.filter(Boolean).length
-
-            let gesture = null
-            if (raisedCount === 0 && !thumbUp) {
-              gesture = 'fist'
-            } else if (indexUp && middleUp && !ringUp && !pinkyUp) {
-              gesture = 'peace-sign'
-            } else if (thumbUp && !indexUp && !middleUp && !ringUp && !pinkyUp) {
-              gesture = 'thumbs-up'
-            } else if (indexUp && !middleUp && !ringUp && !pinkyUp) {
-              gesture = 'pointing'
-            } else if (raisedCount >= 4) {
-              gesture = 'open-palm'
-            } else if (raisedCount >= 2) {
-              gesture = `hand-${raisedCount}`
-            }
-
-            if (gesture) gestures.push(gesture)
-          }
-
-          detectedGesture = gestures[0] || null
-        } catch (error) {
-          console.warn('Hand tracking frame failed:', error)
-        }
-
-        // Only update React states when values actually change
-        if (detectedHandCount !== handCountRef.current) {
-          handCountRef.current = detectedHandCount
-          setHandCount(detectedHandCount)
-        }
-        if (detectedGesture !== handGestureRef.current) {
-          handGestureRef.current = detectedGesture
-          setHandGesture(detectedGesture)
-        }
-        if (detectedHandCount > 0) {
-          hadHandsRef.current = true
-          handsRef.current = nextHands
-          setLocalHands(nextHands)
-          setHandLandmarks(hands)
-          if (detectedHandedness !== handednessRef.current) {
-            handednessRef.current = detectedHandedness
-            setHandedness(detectedHandedness)
-          }
-        } else if (hadHandsRef.current) {
-          hadHandsRef.current = false
-          handsRef.current = { left: null, right: null }
-          setLocalHands({ left: null, right: null })
-          setHandLandmarks([])
-        }
-      }
-
-      // --- 4. SEND AVATAR STATE TO ROOM ---
+      // --- 2. SEND AVATAR STATE TO ROOM ---
       if (
         socketRef.current?.connected &&
         now - lastSendTime > 80
@@ -1747,10 +1586,7 @@ export default function App() {
         lastSendTime = now
         sendAvatarState({
           p: paramsRef.current,
-          bg: avatarBgRef.current,
-          hands: handsRef.current,
-          handGesture: handGestureRef.current,
-          handedness: handednessRef.current
+          bg: avatarBgRef.current
         })
       }
     }
@@ -1880,8 +1716,50 @@ export default function App() {
       </div>
     </header>
 
-    {/* Main area: video grid with right-side chat sidebar */}
-    <div className="room-layout">
+    {/* Equal-approval Together Space request & return notifications */}
+    {togetherState?.pendingRequest && (
+      <div className="ts-global-banner" role="status">
+        <span>
+          <b>{togetherState.pendingRequest.requesterName}</b> wants to start Together Space (<b>{togetherState.pendingRequest.tab}</b>). Everyone must approve.
+        </span>
+        {togetherState.pendingRequest.approversNeeded?.includes(socketRef.current?.id) &&
+          !togetherState.pendingRequest.approvals?.[socketRef.current?.id] && (
+          <div className="ts-banner-btns">
+            <button
+              type="button"
+              className="primary"
+              onClick={() => socketRef.current?.emit('together-respond', {
+                room: roomCode,
+                requestId: togetherState.pendingRequest.id,
+                allow: true,
+              })}
+            >
+              Allow
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => socketRef.current?.emit('together-respond', {
+                room: roomCode,
+                requestId: togetherState.pendingRequest.id,
+                allow: false,
+              })}
+            >
+              Deny
+            </button>
+          </div>
+        )}
+      </div>
+    )}
+    {!togetherOpen && returnHint && (
+      <div className="ts-global-banner" role="status">
+        <span>{returnHint}</span>
+        <button type="button" className="secondary" onClick={() => setReturnHint('')}>Dismiss</button>
+      </div>
+    )}
+
+    {/* Main area: video grid with right-side chat sidebar (8-part layout when Together Space is active) */}
+    <div className={`room-layout ${togetherOpen ? 'together-expanded' : ''}`}>
       <section className="stage">
       <div className="stage-top"><div><span className="eyebrow">YOUR SPACE</span><h2>Good to see you, {name}.</h2></div><div className="mode-switch"><button type="button" className={mode==='normal'?'selected':''} onClick={()=>showFunTip('mode')}>Normal</button><button type="button" className={mode==='interactive'?'selected':''} onClick={()=>showFunTip('mode')}><Sparkles size={14}/> Interactive</button>{funTip === 'mode' && <div className="fun-tip" role="status" onClick={() => setFunTip(null)}>😂 Plot twist! This button is just here to look important. It doesn't actually do anything!</div>}</div></div>
       <div className="studio">
@@ -1946,13 +1824,16 @@ export default function App() {
           type="button"
           className={`together-btn ${togetherOpen ? 'active' : ''}`}
           onClick={() => {
-            if (!togetherOpen) {
-              setTogetherOpen(true)
-              if (isRoomOwner && !togetherState?.active) {
-                socketRef.current?.emit('together-request', { room: roomCode, tab: 'browse' })
-              }
-            } else {
+            setReturnHint('')
+            if (togetherOpen) {
               setTogetherOpen(false)
+              setReturnHint('Miss the hangout? You can jump back into Together Space anytime by tapping the button again!')
+              return
+            }
+            if (togetherState?.active) {
+              setTogetherOpen(true)
+            } else {
+              socketRef.current?.emit('together-request', { room: roomCode, tab: 'browse' })
             }
           }}
         >
@@ -2159,23 +2040,11 @@ export default function App() {
                   transform: `translate3d(${clamp(localParams.posX || 0, -0.5, 0.5) * 14}%, ${clamp(localParams.posY || 0, -0.35, 0.35) * 10}%, 0)`
                 }}
               >
-                <Avatar avatarId={avatarId} params={localParams} hands={localHands}/>
+                <Avatar avatarId={avatarId} params={localParams}/>
               </div>
               {!analysisOn && <span className="avatar-hint">{cameraOn ? 'Enable reactions to animate' : 'Camera off'}</span>}
             </div>
           ) : !cameraOn && <div className="camera-placeholder"><div className="placeholder-avatar">{name.slice(0,1).toUpperCase()}</div><span>Camera off</span></div>}
-          <HandRenderer
-            handLandmarks={handLandmarks}
-            videoWidth={videoRef.current?.videoWidth || 640}
-            videoHeight={videoRef.current?.videoHeight || 480}
-            mirror={displayMode !== 'avatar'}
-            showLandmarks={analysisOn && effectsOn}
-            showConnections={analysisOn && effectsOn}
-            landmarkColor="#FF0000"
-            connectionColor="#FF000044"
-            landmarkRadius={6}
-            connectionWidth={2}
-          />
           <span className="tile-name">You</span>
 {reaction && <div className="reaction-burst" key={reaction.id}>{reaction.emoji}</div>}
       {analysisOn && isConnected && connectionState !== 'disconnected' && <div className="tracking-pill">Tracking live</div>}
@@ -2197,19 +2066,17 @@ export default function App() {
           socket={socketRef.current}
           roomCode={roomCode}
           myId={socketRef.current?.id}
-          isOwner={isRoomOwner}
           togetherState={togetherState}
           gameState={gameState}
+          gameError={gameError}
           localScreenStream={localScreenStream}
           remoteScreenStream={remoteStreams.find((s) => s.kind === 'video' && s.isScreenShare)}
           remoteScreenAudioStream={remoteStreams.find((s) => s.kind === 'audio' && s.isScreenShare)}
           startScreenShare={startScreenShare}
           stopScreenShare={stopScreenShare}
           onClose={() => {
-            if (isRoomOwner && togetherState?.active) {
-              socketRef.current?.emit('together-stop', { room: roomCode, close: true })
-            }
             setTogetherOpen(false)
+            setReturnHint('Miss the hangout? You can jump back into Together Space anytime by tapping the button again!')
           }}
         />
       )}
@@ -2314,7 +2181,21 @@ export default function App() {
               return (
                 <div key={idx} className={isSystem ? 'system-message' : 'chat-message'}>
                   {isSystem ? (
-                    <p>{msg.text}</p>
+                    <>
+                      <p>{msg.text}</p>
+                      {msg.gameInvite?.type && (
+                        <button
+                          type="button"
+                          className="primary chat-join-game-btn"
+                          onClick={() => {
+                            socketRef.current?.emit('game-join', { room: roomCode, type: msg.gameInvite.type })
+                            setTogetherOpen(true)
+                          }}
+                        >
+                          Join {msg.gameInvite.label || 'Game'}
+                        </button>
+                      )}
+                    </>
                   ) : (
                     <>
                       <b>{msg.name}</b>
