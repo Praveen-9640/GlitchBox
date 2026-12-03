@@ -7,6 +7,7 @@ export const BACKGROUND_OPTIONS = [
   { id: 'library', label: 'Library' },
   { id: 'cafe', label: 'Cafe' },
   { id: 'beach', label: 'Beach' },
+  { id: 'custom', label: 'Custom BG' },
 ]
 
 export const AVATAR_BACKGROUND_OPTIONS = [
@@ -255,7 +256,7 @@ export function createCameraEffectProcessor() {
     return cached
   }
 
-  function renderFrame(outCtx, video, w, h, bgId, filterId, timestampMs) {
+  function renderFrame(outCtx, video, w, h, bgId, filterId, timestampMs, customImg) {
     if (closed || !video || video.readyState < 2) return
     const filterCss = getFilterCss(filterId)
 
@@ -334,9 +335,21 @@ export function createCameraEffectProcessor() {
         blurCtx.drawImage(video, 0, 0, w, h)
         blurCtx.restore()
         outCtx.drawImage(blurCanvas, 0, 0, w, h)
-      } else {
+      } else if (bgId === 'custom' && customImg && customImg.naturalWidth > 0) {
+        const iw = customImg.naturalWidth
+        const ih = customImg.naturalHeight
+        const scale = Math.max(w / iw, h / ih)
+        const dw = iw * scale
+        const dh = ih * scale
+        outCtx.drawImage(customImg, (w - dw) / 2, (h - dh) / 2, dw, dh)
+      } else if (bgId === 'office' || bgId === 'library' || bgId === 'cafe' || bgId === 'beach') {
         const scene = getCachedScene(bgId, w, h)
         outCtx.drawImage(scene, 0, 0, w, h)
+      } else {
+        outCtx.save()
+        outCtx.filter = filterCss
+        outCtx.drawImage(video, 0, 0, w, h)
+        outCtx.restore()
       }
 
       // 2. Cut out foreground person with soft mask & optional filter

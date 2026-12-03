@@ -210,6 +210,7 @@ export default function App() {
   })
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false)
   const [bgEffect, setBgEffect] = useState('none')
+  const [customCameraBgUrl, setCustomCameraBgUrl] = useState(null)
   const [filterEffect, setFilterEffect] = useState('normal')
   const [videoMenuOpen, setVideoMenuOpen] = useState(false)
   const [videoMenuSection, setVideoMenuSection] = useState(null) // null | 'backgrounds' | 'filters'
@@ -245,6 +246,8 @@ export default function App() {
   const fxProcessorRef = useRef(null)
   const processedStreamRef = useRef(null)
   const videoMenuRef = useRef(null)
+  const cameraFileInputRef = useRef(null)
+  const customCameraBgImgRef = useRef(null)
   const avatarBgCanvasRef = useRef(null)
   const avatarMenuRef = useRef(null)
   const avatarFileInputRef = useRef(null)
@@ -591,6 +594,11 @@ export default function App() {
       setAvatarMenuOpen(false)
       setAvatarMenuSection(null)
       setBgEffect('none')
+      if (customCameraBgUrl) {
+        URL.revokeObjectURL(customCameraBgUrl)
+        setCustomCameraBgUrl(null)
+      }
+      customCameraBgImgRef.current = null
       setFilterEffect('normal')
       setAvatarBg('none')
       if (customAvatarBgUrl) {
@@ -878,7 +886,7 @@ export default function App() {
     }
   }, [avatarMenuOpen])
 
-  function handleCustomAvatarBgFile(e) {
+  function loadCustomBgFile(e, prevUrl, onLoaded) {
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
@@ -890,18 +898,34 @@ export default function App() {
     const nextUrl = URL.createObjectURL(file)
     const img = new Image()
     img.onload = () => {
-      if (customAvatarBgUrl) URL.revokeObjectURL(customAvatarBgUrl)
-      customAvatarBgImgRef.current = img
-      setCustomAvatarBgUrl(nextUrl)
-      setAvatarBg('custom')
-      setAvatarMenuOpen(false)
-      setAvatarMenuSection(null)
+      if (prevUrl) URL.revokeObjectURL(prevUrl)
+      onLoaded(img, nextUrl)
     }
     img.onerror = () => {
       URL.revokeObjectURL(nextUrl)
       setStatus('Could not load selected image')
     }
     img.src = nextUrl
+  }
+
+  function handleCustomCameraBgFile(e) {
+    loadCustomBgFile(e, customCameraBgUrl, (img, nextUrl) => {
+      customCameraBgImgRef.current = img
+      setCustomCameraBgUrl(nextUrl)
+      setBgEffect('custom')
+      setVideoMenuOpen(false)
+      setVideoMenuSection(null)
+    })
+  }
+
+  function handleCustomAvatarBgFile(e) {
+    loadCustomBgFile(e, customAvatarBgUrl, (img, nextUrl) => {
+      customAvatarBgImgRef.current = img
+      setCustomAvatarBgUrl(nextUrl)
+      setAvatarBg('custom')
+      setAvatarMenuOpen(false)
+      setAvatarMenuSection(null)
+    })
   }
 
   // Sync local camera state with LiveKit's initial localStream so joining users immediately show Camera ON
@@ -1202,7 +1226,16 @@ export default function App() {
       if (bgEffectRef.current !== 'none') {
         processor.ensureSegmenter()
       }
-      processor.renderFrame(ctx, video, canvas.width, canvas.height, bgEffectRef.current, filterEffectRef.current, now)
+      processor.renderFrame(
+        ctx,
+        video,
+        canvas.width,
+        canvas.height,
+        bgEffectRef.current,
+        filterEffectRef.current,
+        now,
+        customCameraBgImgRef.current
+      )
     }
 
     rafId = requestAnimationFrame(tick)
@@ -1327,6 +1360,8 @@ export default function App() {
     let lastHandVideoTime = -1
     let lastFaceTime = 0
     let lastHandTime = 0
+    let lastFaceTs = 0
+    let lastHandTs = 0
     let lastRenderTime = 0
     let lastSendTime = 0
     const faceCategories = {}
@@ -1351,10 +1386,10 @@ export default function App() {
         timestamp - lastFaceTime >= 45
       )
       const shouldRunHand = Boolean(
-        !shouldRunFace &&
         handDetector &&
         videoTime !== lastHandVideoTime &&
-        timestamp - lastHandTime >= 65
+        timestamp - lastHandTime >= 65 &&
+        (!shouldRunFace || timestamp - lastHandTime >= 110)
       )
 
       if (!shouldRunFace && !shouldRunHand) {
@@ -1367,9 +1402,10 @@ export default function App() {
       if (shouldRunFace) {
         lastFaceVideoTime = videoTime
         lastFaceTime = timestamp
+        lastFaceTs = Math.max(lastFaceTs + 1, Math.round(timestamp))
 
         try {
-          const result = faceDetector.detectForVideo(video, timestamp)
+          const result = faceDetector.detectForVideo(video, lastFaceTs)
 
           for (const key in faceCategories) {
             delete faceCategories[key]
@@ -1536,6 +1572,7 @@ export default function App() {
       if (shouldRunHand) {
         lastHandVideoTime = videoTime
         lastHandTime = timestamp
+        lastHandTs = Math.max(lastHandTs + 1, Math.round(timestamp))
 
         let hands = []
         let detectedGesture = null
@@ -1544,7 +1581,7 @@ export default function App() {
         let nextHands = { left: null, right: null }
 
         try {
-          const handResult = handDetector.detectForVideo(video, timestamp)
+          const handResult = handDetector.detectForVideo(video, lastHandTs)
           hands = handResult.handLandmarks || []
 
           const handednessList = handResult.handedness || []
@@ -1800,6 +1837,13 @@ export default function App() {
           )}
           {displayMode==='face' && (
             <div className="tile-menu-wrap" ref={videoMenuRef}>
+              <input
+                ref={cameraFileInputRef}
+                type="file"
+                accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                style={{ display: 'none' }}
+                onChange={handleCustomCameraBgFile}
+              />
               <button
                 type="button"
                 className="tile-menu-btn"
@@ -1837,15 +1881,28 @@ export default function App() {
                           type="button"
                           className={`tile-menu-item ${bgEffect === opt.id ? 'active' : ''}`}
                           onClick={() => {
-                            setBgEffect(opt.id)
-                            setVideoMenuOpen(false)
-                            setVideoMenuSection(null)
+                            if (opt.id === 'custom') {
+                              cameraFileInputRef.current?.click()
+                            } else {
+                              setBgEffect(opt.id)
+                              setVideoMenuOpen(false)
+                              setVideoMenuSection(null)
+                            }
                           }}
                         >
                           <span>{opt.label}</span>
                           {bgEffect === opt.id && <Check size={14} />}
                         </button>
                       ))}
+                      {customCameraBgUrl && (
+                        <button
+                          type="button"
+                          className="tile-menu-item"
+                          onClick={() => cameraFileInputRef.current?.click()}
+                        >
+                          <span>Change custom image…</span>
+                        </button>
+                      )}
                     </>
                   )}
                   {videoMenuSection === 'filters' && (

@@ -94,19 +94,20 @@ export function extractHandPose(landmarks) {
 }
 
 export function mapHandsToAvatarSlots(handLandmarks = [], handednessList = []) {
-  const next = { left: null, right: null }
+  const poses = []
   for (let i = 0; i < Math.min(handLandmarks.length, 2); i++) {
     const pose = extractHandPose(handLandmarks[i])
-    if (!pose) continue
-    const rawLabel = handednessList[i]?.[0]?.categoryName?.toLowerCase()
-    // In mirrored view, MediaPipe 'Right' appears on left side (x < 0.5) & vice-versa
-    let slot = rawLabel === 'left' ? 'right' : rawLabel === 'right' ? 'left' : pose.x < 0.5 ? 'left' : 'right'
-    if (next[slot]) {
-      slot = slot === 'left' ? 'right' : 'left'
-    }
-    next[slot] = pose
+    if (pose) poses.push(pose)
   }
-  return next
+  if (poses.length === 0) return { left: null, right: null }
+  if (poses.length === 1) {
+    const pose = poses[0]
+    // Match the avatar shoulder on the same side of the tile so arms never cross awkwardly
+    return pose.x < 0.5 ? { left: pose, right: null } : { left: null, right: pose }
+  }
+  // Two hands detected: assign left-most in mirrored view to left arm and right-most to right arm
+  poses.sort((a, b) => a.x - b.x)
+  return { left: poses[0], right: poses[1] }
 }
 
 export function smoothHandPose(prev, target, alpha = 0.45) {
