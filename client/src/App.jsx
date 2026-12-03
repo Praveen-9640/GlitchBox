@@ -222,6 +222,7 @@ export default function App() {
   const [themeMenuOpen, setThemeMenuOpen] = useState(false)
   const [isRoomOwner, setIsRoomOwner] = useState(false)
   const [togetherOpen, setTogetherOpen] = useState(false)
+  const [togetherFullscreen, setTogetherFullscreen] = useState(false)
   const [togetherState, setTogetherState] = useState(null)
   const [gameState, setGameState] = useState(null)
   const [gameError, setGameError] = useState('')
@@ -255,8 +256,10 @@ export default function App() {
   const avatarMenuRef = useRef(null)
   const avatarFileInputRef = useRef(null)
   const customAvatarBgImgRef = useRef(null)
+  const handsRef = useRef(null)
   const funTipTimerRef = useRef(null)
   const themeMenuRef = useRef(null)
+  const togetherRootRef = useRef(null)
   const userToggledCameraOffRef = useRef(false)
   const videoRef = useRef(null)
   const chatRef = useRef(null)
@@ -615,6 +618,10 @@ export default function App() {
       setFunTip(null)
       setIsRoomOwner(false)
       setTogetherOpen(false)
+      setTogetherFullscreen(false)
+      if (typeof document !== 'undefined' && document.fullscreenElement) {
+        document.exitFullscreen?.().catch?.(() => {})
+      }
       setTogetherState(null)
       setGameState(null)
       setGameError('')
@@ -912,6 +919,29 @@ export default function App() {
       document.removeEventListener('keydown', onEsc)
     }
   }, [themeMenuOpen])
+
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement) setTogetherFullscreen(false)
+    }
+    document.addEventListener('fullscreenchange', onFsChange)
+    return () => document.removeEventListener('fullscreenchange', onFsChange)
+  }, [])
+
+  function toggleTogetherFullscreen() {
+    const el = togetherRootRef.current
+    if (!togetherFullscreen) {
+      setTogetherFullscreen(true)
+      if (el && typeof el.requestFullscreen === 'function' && !document.fullscreenElement) {
+        el.requestFullscreen().catch(() => {})
+      }
+    } else {
+      setTogetherFullscreen(false)
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch?.(() => {})
+      }
+    }
+  }
 
   useEffect(() => {
     if (!avatarMenuOpen) return
@@ -1758,8 +1788,11 @@ export default function App() {
       </div>
     )}
 
-    {/* Main area: video grid with right-side chat sidebar (8-part layout when Together Space is active) */}
-    <div className={`room-layout ${togetherOpen ? 'together-expanded' : ''}`}>
+    {/* Main area: video grid with right-side chat sidebar (expanded layout when Together Space is active) */}
+    <div
+      ref={togetherRootRef}
+      className={`room-layout ${togetherOpen ? 'together-expanded' : ''} ${togetherOpen && togetherFullscreen ? 'together-fullscreen' : ''}`}
+    >
       <section className="stage">
       <div className="stage-top"><div><span className="eyebrow">YOUR SPACE</span><h2>Good to see you, {name}.</h2></div><div className="mode-switch"><button type="button" className={mode==='normal'?'selected':''} onClick={()=>showFunTip('mode')}>Normal</button><button type="button" className={mode==='interactive'?'selected':''} onClick={()=>showFunTip('mode')}><Sparkles size={14}/> Interactive</button>{funTip === 'mode' && <div className="fun-tip" role="status" onClick={() => setFunTip(null)}>😂 Plot twist! This button is just here to look important. It doesn't actually do anything!</div>}</div></div>
       <div className="studio">
@@ -1827,6 +1860,10 @@ export default function App() {
             setReturnHint('')
             if (togetherOpen) {
               setTogetherOpen(false)
+      setTogetherFullscreen(false)
+      if (typeof document !== 'undefined' && document.fullscreenElement) {
+        document.exitFullscreen?.().catch?.(() => {})
+      }
               setReturnHint('Miss the hangout? You can jump back into Together Space anytime by tapping the button again!')
               return
             }
@@ -2074,31 +2111,39 @@ export default function App() {
           remoteScreenAudioStream={remoteStreams.find((s) => s.kind === 'audio' && s.isScreenShare)}
           startScreenShare={startScreenShare}
           stopScreenShare={stopScreenShare}
+          isFullscreen={togetherFullscreen}
+          onToggleFullscreen={toggleTogetherFullscreen}
           onClose={() => {
             setTogetherOpen(false)
+            setTogetherFullscreen(false)
+            if (typeof document !== 'undefined' && document.fullscreenElement) {
+              document.exitFullscreen?.().catch?.(() => {})
+            }
             setReturnHint('Miss the hangout? You can jump back into Together Space anytime by tapping the button again!')
           }}
         />
       )}
       </div>
 
-      <div className="control-bar">
-        <div className="control">
-          <button onClick={toggleCamera} className={`live-btn ${cameraOn ? 'active' : ''}`} title="Toggle camera">
-            {cameraOn ? <Video size={18}/> : <VideoOff size={18}/>}
+      {!togetherOpen && (
+        <div className="control-bar">
+          <div className="control">
+            <button onClick={toggleCamera} className={`live-btn ${cameraOn ? 'active' : ''}`} title="Toggle camera">
+              {cameraOn ? <Video size={18}/> : <VideoOff size={18}/>}
+            </button>
+            <span>{cameraOn ? 'Camera' : 'Camera off'}</span>
+          </div>
+          <div className="control">
+            <button onClick={toggleMic} className={`live-btn ${micOn ? 'active' : ''}`} title="Toggle microphone">
+              {micOn ? <Mic size={18}/> : <MicOff size={18}/>}
+            </button>
+            <span>{micOn ? 'Mic' : 'Mic off'}</span>
+          </div>
+          <button className="leave-btn" onClick={() => leaveRoom()} title="Leave room">
+            Leave
           </button>
-          <span>{cameraOn ? 'Camera' : 'Camera off'}</span>
         </div>
-        <div className="control">
-          <button onClick={toggleMic} className={`live-btn ${micOn ? 'active' : ''}`} title="Toggle microphone">
-            {micOn ? <Mic size={18}/> : <MicOff size={18}/>}
-          </button>
-          <span>{micOn ? 'Mic' : 'Mic off'}</span>
-        </div>
-        <button className="leave-btn" onClick={() => leaveRoom()} title="Leave room">
-          Leave
-        </button>
-      </div>
+      )}
     </section>
     {/* Meeting controls below video stage */}
     <aside className="sidebar">
@@ -2181,21 +2226,38 @@ export default function App() {
               return (
                 <div key={idx} className={isSystem ? 'system-message' : 'chat-message'}>
                   {isSystem ? (
-                    <>
+                    msg.gameInvite?.type ? (
+                      <div className="chat-invite-card">
+                        <div className="chat-invite-head">
+                          <strong>{msg.gameInvite.label || 'Game'}</strong>
+                          <span>Host: {msg.name}</span>
+                        </div>
+                        <p>{msg.text}</p>
+                        {gameState?.type === msg.gameInvite.type && gameState?.state ? (
+                          <span className="chat-invite-status">Match in progress ({gameState.lobby?.length || 2} players)</span>
+                        ) : (
+                          <div className="chat-invite-foot">
+                            <span>
+                              {gameState?.type === msg.gameInvite.type
+                                ? `${gameState.lobby?.length || 1}/2+ players`
+                                : 'Min 2 players'}
+                            </span>
+                            <button
+                              type="button"
+                              className="primary chat-join-game-btn"
+                              onClick={() => {
+                                socketRef.current?.emit('game-join', { room: roomCode, type: msg.gameInvite.type })
+                                setTogetherOpen(true)
+                              }}
+                            >
+                              Join Game
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
                       <p>{msg.text}</p>
-                      {msg.gameInvite?.type && (
-                        <button
-                          type="button"
-                          className="primary chat-join-game-btn"
-                          onClick={() => {
-                            socketRef.current?.emit('game-join', { room: roomCode, type: msg.gameInvite.type })
-                            setTogetherOpen(true)
-                          }}
-                        >
-                          Join {msg.gameInvite.label || 'Game'}
-                        </button>
-                      )}
-                    </>
+                    )
                   ) : (
                     <>
                       <b>{msg.name}</b>

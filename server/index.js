@@ -179,6 +179,8 @@ function serializeGame(entry, room) {
     starterId: entry.starterId,
     lobby: entry.lobby,
     state: entry.state,
+    continueVotes: entry.continueVotes || {},
+    playAgainVotes: entry.playAgainVotes || {},
     history: room ? (roomGameHistory.get(room) || []) : [],
   }
 }
@@ -623,8 +625,22 @@ io.on('connection', (socket) => {
       return
     }
 
+    const isFinished = Boolean(entry.state && (entry.state.winner || entry.state.draw || entry.state.gameOver))
+    if (isFinished) {
+      entry.playAgainVotes = entry.playAgainVotes || {}
+      entry.playAgainVotes[socket.id] = true
+      if (entry.continueVotes) delete entry.continueVotes[socket.id]
+      const allReady = entry.lobby.every((p) => entry.playAgainVotes[p.id])
+      if (!allReady) {
+        io.to(room).emit('game-state', serializeGame(entry, room))
+        return
+      }
+    }
+
     clearGameTimer(room)
     entry.recorded = false
+    entry.continueVotes = {}
+    entry.playAgainVotes = {}
     entry.state = createGameState(entry.type, entry.lobby)
     if (entry.type === 'snake') {
       entry.timer = setInterval(() => {
@@ -646,6 +662,23 @@ io.on('connection', (socket) => {
   socket.on('game-continue', (data) => {
     const room = socket.data.room
     if (!room || data?.room !== room) return
+    const entry = roomGames.get(room)
+    if (!entry) {
+      io.to(room).emit('game-state', null)
+      return
+    }
+    const isFinished = Boolean(entry.state && (entry.state.winner || entry.state.draw || entry.state.gameOver))
+    if (isFinished && entry.lobby.length > 0) {
+      if (!entry.lobby.some((p) => p.id === socket.id)) return
+      entry.continueVotes = entry.continueVotes || {}
+      entry.continueVotes[socket.id] = true
+      if (entry.playAgainVotes) delete entry.playAgainVotes[socket.id]
+      const allReady = entry.lobby.every((p) => entry.continueVotes[p.id])
+      if (!allReady) {
+        io.to(room).emit('game-state', serializeGame(entry, room))
+        return
+      }
+    }
     clearGameTimer(room)
     roomGames.delete(room)
     io.to(room).emit('game-state', null)

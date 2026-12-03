@@ -2131,3 +2131,189 @@ no-participants{
   .ts-chess-sq{width:40px;height:40px;font-size:25px}
   .ts-checker-disc{width:28px;height:28px;font-size:14px}
 }
+
+/* === POLISHED TOGETHER SPACE, FULLSCREEN, LARGER BOARDS & SCOREBOARD === */
+.room-layout.together-expanded{
+  display:grid;
+  grid-template-columns:minmax(0, 1fr) 290px;
+  grid-template-rows:minmax(0, 1fr);
+  gap:14px;
+  height:calc(100vh - 88px);
+  background:var(--charcoal);
+}
+.room-layout.together-expanded.together-fullscreen{
+  position:fixed;
+  inset:0;
+  z-index:80;
+  height:100vh;
+  width:100vw;
+  padding:14px;
+  background:var(--charcoal);
+}
+.room-layout.together-expanded .stage{
+  min-height:0;
+  height:100%;
+  display:flex;
+  flex-direction:column;
+}
+.room-layout.together-expanded.together-fullscreen .stage-top,
+.room-layout.together-expanded.together-fullscreen .studio{
+  display:none;
+}
+.room-layout.together-expanded .stage-workspace.together-active{
+  display:grid;
+  grid-template-rows:minmax(108px, 18vh) minmax(0, 1fr);
+  gap:12px;
+  min-height:0;
+  flex:1;
+}
+.room-layout.together-expanded .stage-workspace.together-active .video-grid.together-strip{
+  display:flex;
+  align-items:stretch;
+  gap:10px;
+  overflow-x:auto;
+  overflow-y:hidden;
+  padding-bottom:2px;
+  height:100%;
+}
+.room-layout.together-expanded .stage-workspace.together-active .video-grid.together-strip .video-tile{
+  flex:0 0 190px;
+  min-width:170px;
+  height:100%;
+  min-height:96px;
+}
+.room-layout.together-expanded .sidebar{
+  align-self:end;
+  height:52vh;
+  max-height:460px;
+  min-height:260px;
+  border-radius:14px;
+  display:flex;
+  flex-direction:column;
+  overflow:hidden;
+}
+.room-layout.together-expanded .chat-section{
+  flex:1;
+  min-height:0;
+  display:flex;
+  flex-direction:column;
+}
+.room-layout.together-expanded .chat-messages{
+  flex:1;
+  min-height:0;
+  overflow-y:auto;
+}
+.ts-return-btn{
+  font-weight:700;
+}
+.ts-body{
+  align-items:center;
+  justify-content:flex-start;
+  padding:16px;
+}
+.ts-media-wrap,.ts-games-picker,.ts-game-stage{
+  width:100%;
+  max-width:1080px;
+  margin:0 auto;
+}
+.ts-game-stage{
+  align-items:center;
+}
+.ts-game-bar,.ts-player-strip{
+  width:100%;
+}
+.ts-carrom-wrap{
+  width:100%;
+  justify-content:center;
+  align-items:center;
+  gap:22px;
+}
+.ts-carrom-canvas{
+  width:min(56vh, 520px);
+  height:auto;
+  aspect-ratio:1 / 1;
+}
+.ts-chess-board{
+  grid-template-columns:repeat(8, clamp(42px, 6.4vh, 66px));
+}
+.ts-chess-sq{
+  width:clamp(42px, 6.4vh, 66px);
+  height:clamp(42px, 6.4vh, 66px);
+  font-size:clamp(26px, 4vh, 42px);
+}
+.ts-checker-disc{
+  width:72%;
+  height:72%;
+  font-size:clamp(14px, 2.4vh, 22px);
+}
+.ts-snakes-board{
+  grid-template-columns:repeat(10, clamp(30px, 4.8vh, 46px));
+}
+.ts-snakes-cell{
+  width:clamp(30px, 4.8vh, 46px);
+  height:clamp(30px, 4.8vh, 46px);
+}
+.ts-snake-canvas{
+  width:min(72vw, 560px);
+  height:auto;
+  aspect-ratio:432 / 324;
+}
+.ts-scoreboard-card{
+  margin-top:14px;
+  max-width:520px;
+  animation:fxfade 0.25s ease both;
+}
+.ts-scoreboard-row.winner{
+  border:1px solid var(--gold);
+  background:var(--plum);
+}
+.ts-ready-pill{
+  font-size:11px;
+  padding:2px 8px;
+  border-radius:999px;
+  background:var(--surface-0);
+  color:var(--silver-muted);
+}
+.ts-ready-pill.ready{
+  color:#4ADE80;
+  border:1px solid #4ADE8055;
+}
+.chat-invite-card{
+  background:var(--surface-2);
+  border:1px solid var(--line-strong);
+  border-radius:10px;
+  padding:8px 10px;
+  display:flex;
+  flex-direction:column;
+  gap:5px;
+  text-align:left;
+}
+.chat-invite-head{
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  font-size:11.5px;
+  color:var(--gold);
+}
+.chat-invite-card p{
+  margin:0;
+  font-size:12px;
+  color:var(--silver);
+}
+.chat-invite-foot{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  font-size:11px;
+  color:var(--silver-muted);
+}
+.chat-invite-status{
+  font-size:11px;
+  color:#4ADE80;
+  font-weight:600;
+}
+@media (max-width:980px){
+  .room-layout.together-expanded{grid-template-columns:1fr;height:auto}
+  .room-layout.together-expanded .sidebar{height:300px;max-height:320px}
+  .ts-carrom-canvas{width:min(84vw, 420px)}
+}

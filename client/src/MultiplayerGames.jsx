@@ -371,37 +371,8 @@ export default function MultiplayerGames({ socket, roomCode, myId, gameState, ga
         ))}
       </div>
 
-      {/* WINNER SCOREBOARD */}
-      {isFinished && (
-        <div className="ts-scoreboard-card">
-          <div className="ts-scoreboard-head">
-            <Trophy size={22} />
-            <div>
-              <strong>{state.draw ? 'Match Draw!' : `Winner: ${state.winner}`}</strong>
-              <span>{gameMeta?.label}</span>
-            </div>
-          </div>
-          <div className="ts-scoreboard-rows">
-            {(state.players || state.snakes || lobby).map((p, idx) => (
-              <div key={p.id || idx} className="ts-scoreboard-row">
-                <span>{p.name}</span>
-                <span>{p.score !== undefined ? `${p.score} pts` : p.name === state.winner ? 'Winner' : 'Played'}</span>
-              </div>
-            ))}
-          </div>
-          <div className="ts-scoreboard-actions">
-            <button type="button" className="primary" onClick={emitReset}>
-              <RotateCcw size={14} /> Play Again
-            </button>
-            <button type="button" className="secondary" onClick={emitContinue}>
-              Continue <ArrowRight size={14} />
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* TIC-TAC-TOE */}
-      {state?.type === 'ttt' && !isFinished && (
+      {state?.type === 'ttt' && (
         <div className="ts-ttt-wrap">
           <div className="ts-ttt-grid">
             {state.board.map((cell, i) => (
@@ -419,7 +390,7 @@ export default function MultiplayerGames({ socket, roomCode, myId, gameState, ga
       )}
 
       {/* CHESS (Rotated per player color + Large Pieces + Legal Move Dots) */}
-      {state?.type === 'chess' && !isFinished && (
+      {state?.type === 'chess' && (
         <div className="ts-chess-wrap">
           <div className="ts-chess-board">
             {Array.from({ length: 64 }, (_, idx) => {
@@ -476,7 +447,7 @@ export default function MultiplayerGames({ socket, roomCode, myId, gameState, ga
       )}
 
       {/* CHECKERS (Rotated per player color + Legal Move Dots) */}
-      {state?.type === 'checkers' && !isFinished && (
+      {state?.type === 'checkers' && (
         <div className="ts-chess-wrap">
           <div className="ts-chess-board">
             {Array.from({ length: 64 }, (_, idx) => {
@@ -530,7 +501,7 @@ export default function MultiplayerGames({ socket, roomCode, myId, gameState, ga
       )}
 
       {/* CARROM */}
-      {state?.type === 'carrom' && !isFinished && (
+      {state?.type === 'carrom' && (
         <div className="ts-carrom-wrap">
           <canvas ref={carromCanvasRef} width={400} height={400} className="ts-carrom-canvas" />
           <div className="ts-carrom-controls">
@@ -539,7 +510,7 @@ export default function MultiplayerGames({ socket, roomCode, myId, gameState, ga
                 <span key={p.id}>{p.name}: <b>{p.score}</b></span>
               ))}
             </div>
-            {state.players[state.turnIndex]?.id === myId && (
+            {!isFinished && state.players[state.turnIndex]?.id === myId && (
               <div className="ts-carrom-sliders">
                 <label>
                   Striker Pos
@@ -602,7 +573,7 @@ export default function MultiplayerGames({ socket, roomCode, myId, gameState, ga
       )}
 
       {/* SNAKES & LADDERS */}
-      {state?.type === 'snakes' && !isFinished && (
+      {state?.type === 'snakes' && (
         <div className="ts-snakes-wrap">
           <div className="ts-snakes-board">
             {Array.from({ length: 100 }, (_, idx) => {
@@ -629,7 +600,7 @@ export default function MultiplayerGames({ socket, roomCode, myId, gameState, ga
           <div className="ts-snakes-side">
             <p>{state.lastEvent || 'Roll the dice to climb ladders and dodge snakes!'}</p>
             {state.lastRoll && <div className="ts-dice-badge">🎲 {state.lastRoll}</div>}
-            {state.players[state.turnIndex]?.id === myId && (
+            {!isFinished && state.players[state.turnIndex]?.id === myId && (
               <button
                 type="button"
                 className="primary"
@@ -643,7 +614,7 @@ export default function MultiplayerGames({ socket, roomCode, myId, gameState, ga
       )}
 
       {/* MULTIPLAYER SNAKE */}
-      {state?.type === 'snake' && !isFinished && (
+      {state?.type === 'snake' && (
         <div className="ts-snake-wrap">
           <canvas ref={snakeCanvasRef} width={432} height={324} className="ts-snake-canvas" />
           <div className="ts-snake-hud">
@@ -654,17 +625,77 @@ export default function MultiplayerGames({ socket, roomCode, myId, gameState, ga
                 </span>
               ))}
             </div>
-            <div className="ts-dpad">
-              <button type="button" className="secondary" onClick={() => socket?.emit('game-action', { room: roomCode, action: { kind: 'dir', dir: 'up' } })}>▲</button>
-              <div>
-                <button type="button" className="secondary" onClick={() => socket?.emit('game-action', { room: roomCode, action: { kind: 'dir', dir: 'left' } })}>◀</button>
-                <button type="button" className="secondary" onClick={() => socket?.emit('game-action', { room: roomCode, action: { kind: 'dir', dir: 'down' } })}>▼</button>
-                <button type="button" className="secondary" onClick={() => socket?.emit('game-action', { room: roomCode, action: { kind: 'dir', dir: 'right' } })}>▶</button>
+            {!isFinished && (
+              <div className="ts-dpad">
+                <button type="button" className="secondary" onClick={() => socket?.emit('game-action', { room: roomCode, action: { kind: 'dir', dir: 'up' } })}>▲</button>
+                <div>
+                  <button type="button" className="secondary" onClick={() => socket?.emit('game-action', { room: roomCode, action: { kind: 'dir', dir: 'left' } })}>◀</button>
+                  <button type="button" className="secondary" onClick={() => socket?.emit('game-action', { room: roomCode, action: { kind: 'dir', dir: 'down' } })}>▼</button>
+                  <button type="button" className="secondary" onClick={() => socket?.emit('game-action', { room: roomCode, action: { kind: 'dir', dir: 'right' } })}>▶</button>
+                </div>
               </div>
-            </div>
+            )}
           </div>
         </div>
       )}
+
+      {/* WINNER SCOREBOARD BELOW COMPLETED BOARD (Unanimous Continue & Play Again) */}
+      {isFinished && (() => {
+        const contVotes = gameState?.continueVotes || {}
+        const playVotes = gameState?.playAgainVotes || {}
+        const contCount = lobby.filter((p) => contVotes[p.id]).length
+        const playCount = lobby.filter((p) => playVotes[p.id]).length
+        const iVotedCont = Boolean(contVotes[myId])
+        const iVotedPlay = Boolean(playVotes[myId])
+        return (
+          <div className="ts-scoreboard-card">
+            <div className="ts-scoreboard-head">
+              <Trophy size={22} />
+              <div>
+                <strong>{state.draw ? 'Match Draw!' : `Winner: ${state.winner}`}</strong>
+                <span>{gameMeta?.label} · Final Result</span>
+              </div>
+            </div>
+            <div className="ts-scoreboard-rows">
+              {(state.players || state.snakes || lobby).map((p, idx) => {
+                const isWinner = !state.draw && p.name === state.winner
+                const readyStatus = contVotes[p.id]
+                  ? 'Continue Ready ✓'
+                  : playVotes[p.id]
+                  ? 'Play Again Ready ✓'
+                  : 'Waiting…'
+                return (
+                  <div key={p.id || idx} className={`ts-scoreboard-row ${isWinner ? 'winner' : ''}`}>
+                    <span>
+                      {isWinner ? '🏆 ' : ''}{p.name}
+                      {p.score !== undefined ? ` (${p.score} pts)` : isWinner ? ' · Winner' : !state.draw ? ' · Runner-up' : ''}
+                    </span>
+                    <span className={`ts-ready-pill ${contVotes[p.id] || playVotes[p.id] ? 'ready' : ''}`}>
+                      {readyStatus}
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
+            <div className="ts-scoreboard-actions">
+              <button
+                type="button"
+                className={`secondary ${iVotedPlay ? 'active' : ''}`}
+                onClick={emitReset}
+              >
+                <RotateCcw size={14} /> {iVotedPlay ? `Play Again (${playCount}/${lobby.length})` : `Play Again (${playCount}/${lobby.length})`}
+              </button>
+              <button
+                type="button"
+                className={`primary ${iVotedCont ? 'active' : ''}`}
+                onClick={emitContinue}
+              >
+                {iVotedCont ? `Ready ✓ (${contCount}/${lobby.length})` : `Continue (${contCount}/${lobby.length})`} <ArrowRight size={14} />
+              </button>
+            </div>
+          </div>
+        )
+      })()}
     </div>
   )
 }

@@ -59,19 +59,19 @@ export default function TogetherSpace({
   remoteScreenAudioStream,
   startScreenShare,
   stopScreenShare,
+  isFullscreen,
+  onToggleFullscreen,
   onClose,
 }) {
   const [urlInput, setUrlInput] = useState(togetherState?.url || '')
   const [urlError, setUrlError] = useState('')
   const [screenNotice, setScreenNotice] = useState('')
-  const [fullscreen, setFullscreen] = useState(false)
   const [localVol, setLocalVol] = useState(togetherState?.volume ?? 1)
   const iframeRef = useRef(null)
   const screenVideoRef = useRef(null)
   const screenAudioRef = useRef(null)
   const mediaVideoRef = useRef(null)
   const mediaAudioRef = useRef(null)
-  const containerRef = useRef(null)
   const syncingRef = useRef(false)
 
   const activeTab = togetherState?.tab || 'browse'
@@ -218,16 +218,8 @@ export default function TogetherSpace({
     })
   }
 
-  const toggleFullscreen = () => {
-    if (!document.fullscreenElement && containerRef.current) {
-      containerRef.current.requestFullscreen?.().then(() => setFullscreen(true)).catch(() => {})
-    } else if (document.fullscreenElement) {
-      document.exitFullscreen?.().then(() => setFullscreen(false)).catch(() => {})
-    }
-  }
-
   return (
-    <div className="together-workspace" ref={containerRef}>
+    <div className="together-workspace">
       <div className="ts-topbar">
         <div className="ts-tabs" role="tablist">
           {[
@@ -266,10 +258,10 @@ export default function TogetherSpace({
               Stop Sharing
             </button>
           )}
-          <button type="button" className="secondary" onClick={toggleFullscreen} title="Toggle fullscreen">
-            {fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+          <button type="button" className="secondary" onClick={onToggleFullscreen} title="Toggle fullscreen">
+            {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
           </button>
-          <button type="button" className="primary" onClick={onClose}>
+          <button type="button" className="primary ts-return-btn" onClick={onClose}>
             <ArrowLeft size={14} /> Return to Room
           </button>
         </div>
