@@ -123,6 +123,7 @@ export function useLiveKit(roomCode, name, socketRef) {
       // Remove event listeners
       roomRef.current.off('trackSubscribed')
       roomRef.current.off('trackUnsubscribed')
+      roomRef.current.off('trackPublished')
       roomRef.current.off('participantConnected')
       roomRef.current.off('participantDisconnected')
       roomRef.current.off('disconnected')
@@ -251,12 +252,25 @@ export function useLiveKit(roomCode, name, socketRef) {
           } catch {}
         }
         const trackSid = publication.trackSid
+        remoteTracksRef.current.forEach((value, key) => {
+          if (value.participantIdentity === participant.identity && value.kind === track.kind && key !== trackSid) {
+            remoteTracksRef.current.delete(key)
+          }
+        })
         remoteTracksRef.current.set(trackSid, {
           track,
           participantIdentity: participant.identity,
           kind: track.kind
         })
         updateRemoteStreams()
+      })
+
+      room.on(RoomEvent.TrackPublished, (publication) => {
+        if (!publication.isSubscribed && typeof publication.setSubscribed === 'function') {
+          try {
+            publication.setSubscribed(true)
+          } catch {}
+        }
       })
 
       room.on(RoomEvent.TrackUnsubscribed, (track, publication, participant) => {

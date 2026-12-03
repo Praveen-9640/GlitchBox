@@ -95,16 +95,20 @@ function RemoteVideoTile({ p, stream, audioStream, avatar }) {
   const audioRef = useRef(null)
   const avatarSize = useTileAvatarSize(tileRef)
 
+  const showAvatar = avatar?.mode === 'avatar'
+
   useEffect(() => {
     const video = videoRef.current
     if (!video) return
-    if (stream) {
-      video.srcObject = stream.stream
+    if (stream && !showAvatar) {
+      if (video.srcObject !== stream.stream) {
+        video.srcObject = stream.stream
+      }
       video.play().catch(() => {})
     } else {
       video.srcObject = null
     }
-  }, [stream])
+  }, [stream, showAvatar])
 
   useEffect(() => {
     const audio = audioRef.current
@@ -117,7 +121,6 @@ function RemoteVideoTile({ p, stream, audioStream, avatar }) {
     }
   }, [audioStream])
 
-  const showAvatar = avatar?.mode === 'avatar'
   const remoteParams = avatar?.p || NEUTRAL
   const posX = clamp(remoteParams.posX || 0, -0.5, 0.5)
   const posY = clamp(remoteParams.posY || 0, -0.35, 0.35)
