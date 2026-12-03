@@ -9,9 +9,11 @@ import {
 } from '@mediapipe/tasks-vision'
 import HandRenderer from './HandRenderer'
 import { getBackendUrl } from './config'
-import { Copy, Send, Sparkles, MessageCircle, Mic, MicOff, Plus, LogIn, ShieldCheck, Smile, Users, Video, VideoOff, MoreVertical, Check } from 'lucide-react'
+import { Copy, Send, Sparkles, MessageCircle, Mic, MicOff, Plus, LogIn, ShieldCheck, Smile, Users, Video, VideoOff, MoreVertical, Check, Palette, Layers, Crown, UserMinus } from 'lucide-react'
 import { BACKGROUND_OPTIONS, AVATAR_BACKGROUND_OPTIONS, FILTER_OPTIONS, createCameraEffectProcessor } from './cameraEffects.js'
 import { mapHandsToAvatarSlots, smoothHandPose } from './handPose.js'
+import { WEBSITE_THEMES, getSavedTheme, applyWebsiteTheme } from './themes.js'
+import TogetherSpace from './TogetherSpace.jsx'
 
 // Socket.IO signaling server URL resolved safely for local dev vs production
 const SERVER = getBackendUrl()
@@ -220,6 +222,12 @@ export default function App() {
   const [avatarMenuSection, setAvatarMenuSection] = useState(null) // null | 'backgrounds'
   const [funTip, setFunTip] = useState(null) // null | 'mode' | 'sens'
   const [localHands, setLocalHands] = useState({ left: null, right: null })
+  const [themeId, setThemeId] = useState(() => getSavedTheme())
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false)
+  const [isRoomOwner, setIsRoomOwner] = useState(false)
+  const [togetherOpen, setTogetherOpen] = useState(false)
+  const [togetherState, setTogetherState] = useState(null)
+  const [gameState, setGameState] = useState(null)
   const [effectsOn, setEffectsOn] = useState(true)
   const [sensitivity, setSensitivity] = useState(1)
   const [localParams, setLocalParams] = useState(NEUTRAL)
@@ -255,6 +263,7 @@ export default function App() {
   const customAvatarBgImgRef = useRef(null)
   const handsRef = useRef({ left: null, right: null })
   const funTipTimerRef = useRef(null)
+  const themeMenuRef = useRef(null)
   const userToggledCameraOffRef = useRef(false)
   const videoRef = useRef(null)
   const chatRef = useRef(null)
@@ -266,6 +275,7 @@ export default function App() {
   // LiveKit integration
   const {
     localStream,
+    localScreenStream,
     remoteStreams,
     remoteCameraStates,
     liveKitError,
@@ -274,6 +284,8 @@ export default function App() {
     stopLiveKit,
     syncCameraStream,
     syncMicEnabled,
+    startScreenShare,
+    stopScreenShare,
   } = useLiveKit(roomCode, name, socketRef)
 
   // Per-parameter refs (avoid re-render cycles)
@@ -522,6 +534,31 @@ export default function App() {
       if (effectsRef.current) triggerFx(data.type)
       setTimeout(() => setReaction(null), 2300)
     })
+
+    // --- Room Owner, Together Space & Games ---
+    socket.on('room-role', (role) => {
+      setIsRoomOwner(Boolean(role?.isOwner))
+    })
+
+    socket.on('removed-by-owner', () => {
+      leaveRoom()
+      setRouteError('You were removed from the room by the room owner.')
+    })
+
+    socket.on('together-state', (state) => {
+      setTogetherState(state)
+      if (state?.active) setTogetherOpen(true)
+      else if (state && state.active === false && !state.pendingRequest) setTogetherOpen(false)
+    })
+
+    socket.on('together-denied', () => {
+      setStatus('Room owner declined the Together Space request.')
+    })
+
+    socket.on('game-state', (state) => {
+      setGameState(state)
+      if (state) setTogetherOpen(true)
+    })
   }
 
   // === LEAVE ROOM ===
@@ -587,6 +624,12 @@ export default function App() {
         funTipTimerRef.current = null
       }
       setFunTip(null)
+      setIsRoomOwner(false)
+      setTogetherOpen(false)
+      setTogetherState(null)
+      setGameState(null)
+      setThemeMenuOpen(false)
+      stopScreenShare?.().catch?.(() => {})
 
       setConnectionState('disconnected')
       setScreen('home')
@@ -870,6 +913,24 @@ export default function App() {
       document.removeEventListener('keydown', handleEsc)
     }
   }, [videoMenuOpen])
+
+  useEffect(() => {
+    applyWebsiteTheme(themeId)
+  }, [themeId])
+
+  useEffect(() => {
+    if (!themeMenuOpen) return
+    const onOutside = (e) => {
+      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target)) setThemeMenuOpen(false)
+    }
+    const onEsc = (e) => { if (e.key === 'Escape') setThemeMenuOpen(false) }
+    document.addEventListener('mousedown', onOutside)
+    document.addEventListener('keydown', onEsc)
+    return () => {
+      document.removeEventListener('mousedown', onOutside)
+      document.removeEventListener('keydown', onEsc)
+    }
+  }, [themeMenuOpen])
 
   useEffect(() => {
     if (!avatarMenuOpen) return
@@ -1780,7 +1841,44 @@ export default function App() {
   </main>
 
   return <main className="room-shell">
-    <header className="room-header"><div className="brand"><span className="brand-icon"><Sparkles size={18}/></span> faceplay</div><div className="room-title"><b>Private room</b><span>Room {roomCode}</span></div><div className="header-right"><span className="live-dot"/> {status}</div></header>
+    <header className="room-header">
+      <div className="brand"><span className="brand-icon"><Sparkles size={18}/></span> faceplay</div>
+      <div className="room-title"><b>Private room</b><span>Room {roomCode}</span></div>
+      <div className="header-right">
+        <div className="theme-wrap" ref={themeMenuRef}>
+          <button
+            type="button"
+            className="theme-btn"
+            aria-label="Select website theme"
+            aria-expanded={themeMenuOpen}
+            onClick={() => setThemeMenuOpen((o) => !o)}
+          >
+            <Palette size={14} /> Theme
+          </button>
+          {themeMenuOpen && (
+            <div className="theme-popover" role="menu">
+              {WEBSITE_THEMES.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  className={`theme-option ${themeId === t.id ? 'active' : ''}`}
+                  onClick={() => {
+                    setThemeId(t.id)
+                    setThemeMenuOpen(false)
+                  }}
+                >
+                  <span>{t.name}</span>
+                  <span className="theme-swatches">
+                    {t.swatches.map((hex, i) => <i key={i} style={{ background: hex }} />)}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <span className="live-dot"/> {status}
+      </div>
+    </header>
 
     {/* Main area: video grid with right-side chat sidebar */}
     <div className="room-layout">
@@ -1844,8 +1942,25 @@ export default function App() {
         </div>
         <label className="fx-toggle"><input type="checkbox" checked={effectsOn} onChange={e=>setEffectsOn(e.target.checked)}/> Shared effects</label>
         <label className="sens" onClick={() => showFunTip('sens')}>Sensitivity <input type="range" min="0.6" max="1.6" step="0.1" value={sensitivity} onChange={() => showFunTip('sens')}/>{funTip === 'sens' && <div className="fun-tip fun-tip-sens" role="status" onClick={(e) => { e.stopPropagation(); setFunTip(null) }}>🎚️ Nice try! This sensitivity slider is currently running on pure decoration.</div>}</label>
+        <button
+          type="button"
+          className={`together-btn ${togetherOpen ? 'active' : ''}`}
+          onClick={() => {
+            if (!togetherOpen) {
+              setTogetherOpen(true)
+              if (isRoomOwner && !togetherState?.active) {
+                socketRef.current?.emit('together-request', { room: roomCode, tab: 'browse' })
+              }
+            } else {
+              setTogetherOpen(false)
+            }
+          }}
+        >
+          <Layers size={14} /> Together Space
+        </button>
       </div>
-      <div className="video-grid">
+      <div className={`stage-workspace ${togetherOpen ? 'together-active' : ''}`}>
+      <div className={`video-grid ${togetherOpen ? 'together-strip' : ''}`}>
         <div className="video-tile local-tile" ref={localTileRef}>
           <video ref={videoRef} className={!cameraOn ? 'local-video is-hidden' : (displayMode==='avatar' || hasCameraEffect) ? 'local-video video-offscreen' : 'local-video'} autoPlay muted playsInline/>
           {displayMode==='face' && cameraOn && (
@@ -2066,16 +2181,38 @@ export default function App() {
       {analysisOn && isConnected && connectionState !== 'disconnected' && <div className="tracking-pill">Tracking live</div>}
         </div>
         {participants.filter(p=>p.id!==socketRef.current?.id).map(p=>{
-  const remoteVideoStream = remoteStreams.find(s=>(s.participantIdentity===p.id || s.participantIdentity===p.name) && s.kind==='video')
-  const remoteAudioStream = remoteStreams.find(s=>(s.participantIdentity===p.id || s.participantIdentity===p.name) && s.kind==='audio')
+  const remoteVideoStream = remoteStreams.find(s=>(s.participantIdentity===p.id || s.participantIdentity===p.name) && s.kind==='video' && !s.isScreenShare)
+  const remoteAudioStream = remoteStreams.find(s=>(s.participantIdentity===p.id || s.participantIdentity===p.name) && s.kind==='audio' && !s.isScreenShare)
   const avatar = remoteAvatars[p.id]
   const camState = remoteCameraStates[p.id] ?? remoteCameraStates[p.name]
   return <RemoteVideoTile key={p.id} p={p} stream={remoteVideoStream} audioStream={remoteAudioStream} avatar={avatar} cameraState={camState} />
 })}
         {fx && <div className={`fx-layer fx-${fx.type}`} key={fx.id} aria-hidden="true">{fx.type==='smile' && Array.from({length:18},(_,i)=><i key={i} style={{'--x':`${(i*37)%100}%`,'--d':`${(i%6)*0.18}s`,'--s':`${6+(i%4)*3}px`}}/>)}{fx.type==='surprised' && <><b/><b/><b/></>}{fx.type==='blink' && Array.from({length:6},(_,i)=><i key={i} style={{'--x':`${15+i*14}%`,'--d':`${i*0.1}s`}}/>)}</div>}
-        {participants.length===0 && <div className="invite-tile"><div className="invite-icon"><Users size={25}/></div><b>You Can Share Room Code to Your friends, After You Join the Room. 
+        {participants.length===0 && !togetherOpen && <div className="invite-tile"><div className="invite-icon"><Users size={25}/></div><b>You Can Share Room Code to Your friends, After You Join the Room. 
           </b><span>You can use this code to invite your friends.</span>
           <button className="secondary" onClick={()=>copyToClipboard(`${window.location.origin}/join/${roomCode}`, setStatus, 'Link copied!') }><Copy size={15}/> Copy link</button></div>}
+      </div>
+      {togetherOpen && (
+        <TogetherSpace
+          socket={socketRef.current}
+          roomCode={roomCode}
+          myId={socketRef.current?.id}
+          isOwner={isRoomOwner}
+          togetherState={togetherState}
+          gameState={gameState}
+          localScreenStream={localScreenStream}
+          remoteScreenStream={remoteStreams.find((s) => s.kind === 'video' && s.isScreenShare)}
+          remoteScreenAudioStream={remoteStreams.find((s) => s.kind === 'audio' && s.isScreenShare)}
+          startScreenShare={startScreenShare}
+          stopScreenShare={stopScreenShare}
+          onClose={() => {
+            if (isRoomOwner && togetherState?.active) {
+              socketRef.current?.emit('together-stop', { room: roomCode, close: true })
+            }
+            setTogetherOpen(false)
+          }}
+        />
+      )}
       </div>
 
       <div className="control-bar">
@@ -2143,9 +2280,20 @@ export default function App() {
                 <div key={p.id} className="participant-item">
                   <span className="placeholder-avatar">{p.name?.slice(0,1).toUpperCase()}</span>
                   <span>{p.name}{isSelf ? ' (You)' : ''}</span>
+                  {p.isOwner && <span className="owner-badge" title="Room Owner"><Crown size={12} /></span>}
                   <span className={`participant-cam-status ${isCamOn ? 'on' : 'off'}`} title={isCamOn ? 'Camera ON' : 'Camera OFF'}>
                     {isCamOn ? <Video size={13}/> : <VideoOff size={13}/>}
                   </span>
+                  {isRoomOwner && !isSelf && (
+                    <button
+                      type="button"
+                      className="owner-kick-btn"
+                      title={`Remove ${p.name}`}
+                      onClick={() => socketRef.current?.emit('owner-remove-participant', { room: roomCode, targetId: p.id })}
+                    >
+                      <UserMinus size={13} />
+                    </button>
+                  )}
                 </div>
               )
             })

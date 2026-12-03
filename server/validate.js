@@ -77,3 +77,31 @@ export function createLimiter(minMs) {
     return true
   }
 }
+
+export const TOGETHER_TABS = new Set(['browse', 'watch', 'listen', 'games'])
+
+export function sanitizeSafeUrl(raw) {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim().slice(0, 1024)
+  if (!trimmed) return ''
+  if (/^(javascript|data|vbscript|file|blob):/i.test(trimmed)) return null
+  const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
+  try {
+    const parsed = new URL(withProto)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    return parsed.toString()
+  } catch {
+    return null
+  }
+}
+
+export function sanitizeTogetherPayload(d) {
+  if (!d || typeof d !== 'object') return null
+  const tab = TOGETHER_TABS.has(d.tab) ? d.tab : undefined
+  const mode = d.mode === 'screen' || d.mode === 'embed' ? d.mode : undefined
+  const url = d.url !== undefined ? sanitizeSafeUrl(d.url) : undefined
+  if (d.url !== undefined && url === null) return null
+  const playing = typeof d.playing === 'boolean' ? d.playing : undefined
+  const volume = d.volume !== undefined ? num(d.volume, 0, 1) : undefined
+  return { tab, mode, url, playing, volume }
+}

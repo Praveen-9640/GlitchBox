@@ -21,8 +21,10 @@ async function getLiveKitClient() {
 
 export function useLiveKit(roomCode, name, socketRef) {
   const [localStream, setLocalStream] = useState(null)
+  const [localScreenStream, setLocalScreenStream] = useState(null)
   const [remoteStreams, setRemoteStreams] = useState([])
   const [remoteCameraStates, setRemoteCameraStates] = useState({})
+  const screenShareTracksRef = useRef([])
   const [liveKitError, setLiveKitError] = useState(null)
   const [isConnected, setIsConnected] = useState(false)
   const [connectionStatus, setConnectionStatus] = useState('disconnected') // disconnected | connecting | connected | reconnecting | auth_failed
@@ -119,6 +121,9 @@ export function useLiveKit(roomCode, name, socketRef) {
       entry.track?.stop()
     })
     localTracksRef.current.clear()
+    screenShareTracksRef.current.forEach((t) => t?.stop())
+    screenShareTracksRef.current = []
+    if (isMountedRef.current) setLocalScreenStream(null)
 
     if (roomRef.current) {
       // Remove event listeners
@@ -256,9 +261,18 @@ export function useLiveKit(roomCode, name, socketRef) {
             publication.setVideoQuality(LiveKit.VideoQuality.HIGH)
           } catch {}
         }
+        const isScreen =
+          publication?.source === LiveKit.Track.Source.ScreenShare ||
+          publication?.source === LiveKit.Track.Source.ScreenShareAudio ||
+          String(publication?.trackName || '').startsWith('screen')
         const trackSid = publication.trackSid
         remoteTracksRef.current.forEach((value, key) => {
-          if (value.participantIdentity === participant.identity && value.kind === track.kind && key !== trackSid) {
+          if (
+            value.participantIdentity === participant.identity &&
+            value.kind === track.kind &&
+            Boolean(value.isScreenShare) === Boolean(isScreen) &&
+            key !== trackSid
+          ) {
             remoteTracksRef.current.delete(key)
           }
         })
@@ -266,6 +280,7 @@ export function useLiveKit(roomCode, name, socketRef) {
           track,
           participantIdentity: participant.identity,
           kind: track.kind,
+          isScreenShare: Boolean(isScreen),
           muted: Boolean(publication?.isMuted)
         })
         updateRemoteStreams()
@@ -482,7 +497,7 @@ export function useLiveKit(roomCode, name, socketRef) {
     const next = {}
     room.remoteParticipants.forEach((participant) => {
       const videoPubs = Array.from(participant.trackPublications.values()).filter(
-        (pub) => pub.kind === 'video' || pub.source === 'camera'
+        (pub) => (pub.kind === 'video' || pub.source === 'camera') && pub.source !== 'screen_share' && !String(pub.trackName || '').startsWith('screen')
       )
       next[participant.identity] = videoPubs.some((pub) => !pub.isMuted)
     })
@@ -501,7 +516,8 @@ export function useLiveKit(roomCode, name, socketRef) {
         id: value.track.sid,
         stream: mediaStream,
         participantIdentity: value.participantIdentity,
-        kind: value.kind
+        kind: value.kind,
+        isScreenShare: Boolean(value.isScreenShare)
       })
     })
     setRemoteStreams(streams)
@@ -622,6 +638,59 @@ export function useLiveKit(roomCode, name, socketRef) {
     return cameraSyncQueueRef.current
   }, [])
 
+  const stopScreenShare = useCallback(async () => {
+    const room = roomRef.current
+    const tracks = screenShareTracksRef.current
+    screenShareTracksRef.current = []
+    for (const track of tracks) {
+      try {
+        if (room) await room.localParticipant.unpublishTrack(track, false).catch(() => {})
+      } catch {}
+      try { track.stop() } catch {}
+    }
+    if (isMountedRef.current) setLocalScreenStream(null)
+  }, [])
+
+  const startScreenShare = useCallback(async () => {
+    const room = roomRef.current
+    if (!room || !navigator.mediaDevices?.getDisplayMedia) {
+      return { ok: false, error: 'Screen sharing is not supported in this browser or room is not connected.' }
+    }
+    try {
+      await stopScreenShare()
+      const displayStream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 30, max: 30 } },
+        audio: true,
+      })
+      const LiveKit = await getLiveKitClient()
+      const videoTrack = displayStream.getVideoTracks()[0]
+      const audioTrack = displayStream.getAudioTracks()[0]
+      const tracks = []
+      if (videoTrack) {
+        tracks.push(videoTrack)
+        await room.localParticipant.publishTrack(videoTrack, {
+          name: 'screen-share',
+          source: LiveKit?.Track?.Source?.ScreenShare,
+        })
+        videoTrack.onended = () => {
+          stopScreenShare()
+        }
+      }
+      if (audioTrack) {
+        tracks.push(audioTrack)
+        await room.localParticipant.publishTrack(audioTrack, {
+          name: 'screen-audio',
+          source: LiveKit?.Track?.Source?.ScreenShareAudio,
+        })
+      }
+      screenShareTracksRef.current = tracks
+      if (isMountedRef.current) setLocalScreenStream(displayStream)
+      return { ok: true, hasAudio: Boolean(audioTrack) }
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Screen share permission denied' }
+    }
+  }, [stopScreenShare])
+
   const syncMicEnabled = useCallback(async (enabled) => {
     const existing = localTracksRef.current.get('microphone')
     if (!existing) return
@@ -648,6 +717,7 @@ export function useLiveKit(roomCode, name, socketRef) {
 
   return {
     localStream,
+    localScreenStream,
     remoteStreams,
     remoteCameraStates,
     liveKitError,
@@ -661,5 +731,7 @@ export function useLiveKit(roomCode, name, socketRef) {
     toggleCamera,
     syncCameraStream,
     syncMicEnabled,
+    startScreenShare,
+    stopScreenShare,
   }
 }

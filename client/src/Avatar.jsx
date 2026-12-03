@@ -211,6 +211,9 @@ export const AVATARS = [
 // Parameters: blinkL/blinkR/smile/jaw/frown/wide in 0..1, brow in -0.6..1, yaw/pitch in -1..1, posX/posY in -0.5..0.5
 export const NEUTRAL = { blinkL: 0, blinkR: 0, smile: 0, jaw: 0, brow: 0, frown: 0, wide: 0, yaw: 0, pitch: 0, posX: 0, posY: 0 }
 
+const REST_LEFT_HAND = { p: 1, x: 0.14, y: 0.94, r: -0.15, f: [0.65, 0.7, 0.7, 0.65, 0.6] }
+const REST_RIGHT_HAND = { p: 1, x: 0.86, y: 0.94, r: 0.15, f: [0.65, 0.7, 0.7, 0.65, 0.6] }
+
 function renderArmAndHand(side, hand, a) {
   if (!hand || !hand.p) return null
   const isLeft = side === 'left'
@@ -595,8 +598,8 @@ export default function Avatar({ avatarId = 'kai', params = NEUTRAL, hands = nul
             </g>
           )}
         </g>
-        {hands?.left && renderArmAndHand('left', hands.left, a)}
-        {hands?.right && renderArmAndHand('right', hands.right, a)}
+        {renderArmAndHand('left', hands?.left || REST_LEFT_HAND, a)}
+        {renderArmAndHand('right', hands?.right || REST_RIGHT_HAND, a)}
       </g>
     </svg>
   )
