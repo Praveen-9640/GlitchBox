@@ -22,6 +22,7 @@ async function getLiveKitClient() {
 export function useLiveKit(roomCode, name, socketRef) {
   const [localStream, setLocalStream] = useState(null)
   const [remoteStreams, setRemoteStreams] = useState([])
+  const [remoteCameraStates, setRemoteCameraStates] = useState({})
   const [liveKitError, setLiveKitError] = useState(null)
   const [isConnected, setIsConnected] = useState(false)
   const [connectionStatus, setConnectionStatus] = useState('disconnected') // disconnected | connecting | connected | reconnecting | auth_failed
@@ -124,6 +125,9 @@ export function useLiveKit(roomCode, name, socketRef) {
       roomRef.current.off('trackSubscribed')
       roomRef.current.off('trackUnsubscribed')
       roomRef.current.off('trackPublished')
+      roomRef.current.off('trackUnpublished')
+      roomRef.current.off('trackMuted')
+      roomRef.current.off('trackUnmuted')
       roomRef.current.off('participantConnected')
       roomRef.current.off('participantDisconnected')
       roomRef.current.off('disconnected')
@@ -138,6 +142,7 @@ export function useLiveKit(roomCode, name, socketRef) {
     remoteTracksRef.current.clear()
     if (isMountedRef.current) {
       setRemoteStreams([])
+      setRemoteCameraStates({})
       setIsConnected(false)
     }
   }
@@ -260,9 +265,11 @@ export function useLiveKit(roomCode, name, socketRef) {
         remoteTracksRef.current.set(trackSid, {
           track,
           participantIdentity: participant.identity,
-          kind: track.kind
+          kind: track.kind,
+          muted: Boolean(publication?.isMuted)
         })
         updateRemoteStreams()
+        syncRemoteCameraStates(room)
       })
 
       room.on(RoomEvent.TrackPublished, (publication) => {
@@ -271,6 +278,33 @@ export function useLiveKit(roomCode, name, socketRef) {
             publication.setSubscribed(true)
           } catch {}
         }
+        syncRemoteCameraStates(room)
+      })
+
+      room.on(RoomEvent.TrackUnpublished, (publication) => {
+        if (publication?.trackSid) {
+          remoteTracksRef.current.delete(publication.trackSid)
+          updateRemoteStreams()
+        }
+        syncRemoteCameraStates(room)
+      })
+
+      room.on(RoomEvent.TrackMuted, (publication) => {
+        if (publication?.trackSid && remoteTracksRef.current.has(publication.trackSid)) {
+          const entry = remoteTracksRef.current.get(publication.trackSid)
+          remoteTracksRef.current.set(publication.trackSid, { ...entry, muted: true })
+          updateRemoteStreams()
+        }
+        syncRemoteCameraStates(room)
+      })
+
+      room.on(RoomEvent.TrackUnmuted, (publication) => {
+        if (publication?.trackSid && remoteTracksRef.current.has(publication.trackSid)) {
+          const entry = remoteTracksRef.current.get(publication.trackSid)
+          remoteTracksRef.current.set(publication.trackSid, { ...entry, muted: false })
+          updateRemoteStreams()
+        }
+        syncRemoteCameraStates(room)
       })
 
       room.on(RoomEvent.TrackUnsubscribed, (track, publication, participant) => {
@@ -278,6 +312,7 @@ export function useLiveKit(roomCode, name, socketRef) {
         const trackSid = publication.trackSid
         remoteTracksRef.current.delete(trackSid)
         updateRemoteStreams()
+        syncRemoteCameraStates(room)
       })
 
       room.on(RoomEvent.ParticipantConnected, (participant) => {
@@ -287,13 +322,15 @@ export function useLiveKit(roomCode, name, socketRef) {
             remoteTracksRef.current.set(publication.trackSid, {
               track: publication.track,
               participantIdentity: participant.identity,
-              kind: publication.track.kind
+              kind: publication.track.kind,
+              muted: Boolean(publication.isMuted)
             })
-            updateRemoteStreams()
           } else if (typeof publication.setSubscribed === 'function' && !publication.isSubscribed) {
             publication.setSubscribed(true)
           }
         })
+        updateRemoteStreams()
+        syncRemoteCameraStates(room)
       })
 
       room.on(RoomEvent.ParticipantDisconnected, (participant) => {
@@ -305,6 +342,7 @@ export function useLiveKit(roomCode, name, socketRef) {
           }
         })
         updateRemoteStreams()
+        syncRemoteCameraStates(room)
       })
 
       room.on(RoomEvent.Disconnected, (reason) => {
@@ -402,7 +440,8 @@ export function useLiveKit(roomCode, name, socketRef) {
               remoteTracksRef.current.set(publication.trackSid, {
                 track: publication.track,
                 participantIdentity: participant.identity,
-                kind: publication.track.kind
+                kind: publication.track.kind,
+                muted: Boolean(publication.isMuted)
               })
             } else if (typeof publication.setSubscribed === 'function' && !publication.isSubscribed) {
               publication.setSubscribed(true)
@@ -410,6 +449,7 @@ export function useLiveKit(roomCode, name, socketRef) {
           })
         })
         updateRemoteStreams()
+        syncRemoteCameraStates(room)
 
       } catch (publishError) {
         console.error('Failed to publish local tracks:', publishError)
@@ -433,10 +473,27 @@ export function useLiveKit(roomCode, name, socketRef) {
     }
   }
 
+  function syncRemoteCameraStates(room) {
+    if (!isMountedRef.current) return
+    if (!room) {
+      setRemoteCameraStates({})
+      return
+    }
+    const next = {}
+    room.remoteParticipants.forEach((participant) => {
+      const videoPubs = Array.from(participant.trackPublications.values()).filter(
+        (pub) => pub.kind === 'video' || pub.source === 'camera'
+      )
+      next[participant.identity] = videoPubs.some((pub) => !pub.isMuted)
+    })
+    setRemoteCameraStates(next)
+  }
+
   function updateRemoteStreams() {
     if (!isMountedRef.current) return
     const streams = []
     remoteTracksRef.current.forEach((value) => {
+      if (value.kind === 'video' && value.muted) return
       // Create a MediaStream from the track
       const mediaStream = new MediaStream()
       mediaStream.addTrack(value.track.mediaStreamTrack)
@@ -592,6 +649,7 @@ export function useLiveKit(roomCode, name, socketRef) {
   return {
     localStream,
     remoteStreams,
+    remoteCameraStates,
     liveKitError,
     isConnected,
     connectionStatus,

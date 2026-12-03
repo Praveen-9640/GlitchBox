@@ -9,7 +9,8 @@ import {
 } from '@mediapipe/tasks-vision'
 import HandRenderer from './HandRenderer'
 import { getBackendUrl } from './config'
-import { Copy, Send, Sparkles, MessageCircle, Mic, MicOff, Plus, LogIn, ShieldCheck, Smile, Users, Video, VideoOff } from 'lucide-react'
+import { Copy, Send, Sparkles, MessageCircle, Mic, MicOff, Plus, LogIn, ShieldCheck, Smile, Users, Video, VideoOff, MoreVertical, Check } from 'lucide-react'
+import { BACKGROUND_OPTIONS, FILTER_OPTIONS, createCameraEffectProcessor } from './cameraEffects.js'
 
 // Socket.IO signaling server URL resolved safely for local dev vs production
 const SERVER = getBackendUrl()
@@ -89,7 +90,7 @@ function useTileAvatarSize(tileRef, watchKey = null) {
 // Each remote participant gets exactly one video tile. The MediaStream is
 // attached via a React ref + useEffect so the video element only updates
 // when that participant's stream actually changes (no duplicate rendering).
-function RemoteVideoTile({ p, stream, audioStream, avatar }) {
+function RemoteVideoTile({ p, stream, audioStream, avatar, cameraState }) {
   const tileRef = useRef(null)
   const videoRef = useRef(null)
   const audioRef = useRef(null)
@@ -144,7 +145,7 @@ function RemoteVideoTile({ p, stream, audioStream, avatar }) {
       ) : stream ? (
         <video ref={videoRef} className="remote-video" autoPlay playsInline muted />
       ) : (
-        <div className="camera-placeholder"><div className="placeholder-avatar other">{p.name?.slice(0,1).toUpperCase()}</div><span>Waiting for video connection</span></div>
+        <div className="camera-placeholder"><div className="placeholder-avatar other">{p.name?.slice(0,1).toUpperCase()}</div><span>{cameraState === false ? 'Camera off' : 'Waiting for video connection'}</span></div>
       )}
       <span className="tile-name">{p.name}</span>
     </div>
@@ -204,6 +205,10 @@ export default function App() {
     return AVATARS.some(a => a.id === saved) ? saved : AVATARS[0].id
   })
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false)
+  const [bgEffect, setBgEffect] = useState('none')
+  const [filterEffect, setFilterEffect] = useState('normal')
+  const [videoMenuOpen, setVideoMenuOpen] = useState(false)
+  const [videoMenuSection, setVideoMenuSection] = useState(null) // null | 'backgrounds' | 'filters'
   const [effectsOn, setEffectsOn] = useState(true)
   const [sensitivity, setSensitivity] = useState(1)
   const [localParams, setLocalParams] = useState(NEUTRAL)
@@ -227,6 +232,11 @@ export default function App() {
   const localTileRef = useRef(null)
   const localAvatarBoxRef = useRef(null)
   const avatarStreamRef = useRef(null)
+  const fxCanvasRef = useRef(null)
+  const fxProcessorRef = useRef(null)
+  const processedStreamRef = useRef(null)
+  const videoMenuRef = useRef(null)
+  const userToggledCameraOffRef = useRef(false)
   const videoRef = useRef(null)
   const chatRef = useRef(null)
   const socketRef = useRef(null)
@@ -238,6 +248,7 @@ export default function App() {
   const {
     localStream,
     remoteStreams,
+    remoteCameraStates,
     liveKitError,
     isConnected,
     startLiveKit,
@@ -263,6 +274,11 @@ export default function App() {
   interactiveModeRef.current = mode
   const analysisRef = useRef(analysisOn)
   analysisRef.current = analysisOn
+  const bgEffectRef = useRef(bgEffect)
+  bgEffectRef.current = bgEffect
+  const filterEffectRef = useRef(filterEffect)
+  filterEffectRef.current = filterEffect
+  const hasCameraEffect = displayMode === 'face' && cameraOn && (bgEffect !== 'none' || filterEffect !== 'normal')
   const fxTimerRef = useRef(null)
   const reactionTimerRef = useRef(null)
   const streamRef = useRef(null)
@@ -513,6 +529,12 @@ export default function App() {
           avatarStreamRef.current.getTracks().forEach(t => t.stop())
           avatarStreamRef.current = null
         }
+        if (processedStreamRef.current) {
+          processedStreamRef.current.getTracks().forEach(t => t.stop())
+          processedStreamRef.current = null
+        }
+        fxProcessorRef.current?.close()
+        fxProcessorRef.current = null
       } catch {}
 
       try {
@@ -545,6 +567,11 @@ export default function App() {
       setParticipants([])
       setActiveTab('chat')
       setAvatarPickerOpen(false)
+      setVideoMenuOpen(false)
+      setVideoMenuSection(null)
+      setBgEffect('none')
+      setFilterEffect('normal')
+      userToggledCameraOffRef.current = false
       setMessages([])
       setRemoteAvatars({})
       setMode('normal')
@@ -746,9 +773,11 @@ export default function App() {
 
   function toggleCamera() {
     if (!cameraOn) {
+      userToggledCameraOffRef.current = false
       setCameraOn(true)
       startCamera()
     } else {
+      userToggledCameraOffRef.current = true
       setCameraOn(false)
       stopCamera()
     }
@@ -765,10 +794,59 @@ export default function App() {
     if (m === 'face') {
       setAvatarPickerOpen(false)
     } else if (m === 'avatar') {
+      setVideoMenuOpen(false)
+      setVideoMenuSection(null)
       if (!cameraOn) setStatus('Turn on your camera first, then enable reactions to animate your avatar')
       else if (!analysisOn) enableAnalysis()
     }
   }
+
+  useEffect(() => {
+    if (!videoMenuOpen) return
+    const handleOutside = (e) => {
+      if (videoMenuRef.current && !videoMenuRef.current.contains(e.target)) {
+        setVideoMenuOpen(false)
+        setVideoMenuSection(null)
+      }
+    }
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') {
+        setVideoMenuOpen(false)
+        setVideoMenuSection(null)
+      }
+    }
+    document.addEventListener('mousedown', handleOutside)
+    document.addEventListener('keydown', handleEsc)
+    return () => {
+      document.removeEventListener('mousedown', handleOutside)
+      document.removeEventListener('keydown', handleEsc)
+    }
+  }, [videoMenuOpen])
+
+  // Sync local camera state with LiveKit's initial localStream so joining users immediately show Camera ON
+  useEffect(() => {
+    if (!localStream || streamRef.current) return
+    const liveVideoTrack = localStream.getVideoTracks().find(t => t.readyState === 'live' && t.enabled)
+    if (!liveVideoTrack) return
+    if (userToggledCameraOffRef.current) {
+      localStream.getVideoTracks().forEach(t => t.stop())
+      syncCameraStream(null, false)
+      return
+    }
+    localStream.getAudioTracks().forEach(t => { t.enabled = micOnRef.current })
+    streamRef.current = localStream
+    setCameraOn(true)
+    setStatus('Camera is on')
+    if (videoRef.current) {
+      videoRef.current.muted = true
+      videoRef.current.srcObject = localStream
+      const p = videoRef.current.play()
+      if (p && typeof p.catch === 'function') p.catch(() => {})
+    }
+    if ((modeRef.current === 'avatar' || interactiveModeRef.current === 'interactive') && !analysisRef.current) {
+      enableAnalysis(localStream)
+    }
+  }, [localStream, syncCameraStream])
 
   useEffect(() => {
     if (!avatarPickerOpen) return
@@ -919,6 +997,7 @@ export default function App() {
     const release = () => {
       streamRef.current?.getTracks().forEach(t => t.stop())
       avatarStreamRef.current?.getTracks().forEach(t => t.stop())
+      processedStreamRef.current?.getTracks().forEach(t => t.stop())
     }
     window.addEventListener('pagehide', release)
     return () => {
@@ -926,6 +1005,9 @@ export default function App() {
       cameraRequestRef.current++
       release()
       streamRef.current = null
+      processedStreamRef.current = null
+      fxProcessorRef.current?.close()
+      fxProcessorRef.current = null
       socketRef.current?.disconnect()
       landmarkerRef.current?.close()
       handLandmarkerRef.current?.close()
@@ -940,8 +1022,79 @@ export default function App() {
 
   useEffect(() => { sendAvatarState() }, [displayMode, avatarId])
 
+  // Real-time camera background & filter processing in Direct Face mode
+  useEffect(() => {
+    if (screen !== 'room' || !hasCameraEffect || !streamRef.current) {
+      if (processedStreamRef.current) {
+        processedStreamRef.current.getTracks().forEach(t => t.stop())
+        processedStreamRef.current = null
+      }
+      return
+    }
+
+    const canvas = fxCanvasRef.current
+    const video = videoRef.current
+    if (!canvas || !video) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx || typeof canvas.captureStream !== 'function') return
+
+    if (!fxProcessorRef.current) {
+      fxProcessorRef.current = createCameraEffectProcessor()
+    }
+    const processor = fxProcessorRef.current
+    if (bgEffectRef.current !== 'none') {
+      processor.ensureSegmenter()
+    }
+
+    const vw = video.videoWidth || 640
+    const vh = video.videoHeight || 480
+    const scale = Math.min(1, 640 / Math.max(vw, 1))
+    canvas.width = Math.max(2, Math.round(vw * scale))
+    canvas.height = Math.max(2, Math.round(vh * scale))
+
+    const processedStream = canvas.captureStream(30)
+    processedStreamRef.current = processedStream
+
+    let rafId = null
+    let cancelled = false
+    let lastDraw = 0
+
+    const tick = (now) => {
+      if (cancelled) return
+      rafId = requestAnimationFrame(tick)
+      if (now - lastDraw < 33) return
+      lastDraw = now
+
+      const curW = video.videoWidth || 640
+      const curH = video.videoHeight || 480
+      const curScale = Math.min(1, 640 / Math.max(curW, 1))
+      const targetW = Math.max(2, Math.round(curW * curScale))
+      const targetH = Math.max(2, Math.round(curH * curScale))
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW
+        canvas.height = targetH
+      }
+
+      if (bgEffectRef.current !== 'none') {
+        processor.ensureSegmenter()
+      }
+      processor.renderFrame(ctx, video, canvas.width, canvas.height, bgEffectRef.current, filterEffectRef.current, now)
+    }
+
+    rafId = requestAnimationFrame(tick)
+
+    return () => {
+      cancelled = true
+      if (rafId !== null) cancelAnimationFrame(rafId)
+      processedStream.getTracks().forEach(t => t.stop())
+      if (processedStreamRef.current === processedStream) {
+        processedStreamRef.current = null
+      }
+    }
+  }, [screen, hasCameraEffect, cameraOn, displayMode])
+
   // Publish avatar-only canvas stream to LiveKit in Living Avatar mode;
-  // restore raw camera stream in Direct Face mode without duplicate tracks.
+  // restore raw or effect-processed camera stream in Direct Face mode without duplicate tracks.
   useEffect(() => {
     if (screen !== 'room' || !isConnected) return
 
@@ -950,7 +1103,8 @@ export default function App() {
         avatarStreamRef.current.getTracks().forEach(t => t.stop())
         avatarStreamRef.current = null
       }
-      syncCameraStream(streamRef.current, Boolean(cameraOn && streamRef.current))
+      const outgoing = hasCameraEffect && processedStreamRef.current ? processedStreamRef.current : streamRef.current
+      syncCameraStream(outgoing, Boolean(cameraOn && outgoing))
       return
     }
 
@@ -1008,7 +1162,7 @@ export default function App() {
         avatarStreamRef.current = null
       }
     }
-  }, [screen, displayMode, isConnected, cameraOn, syncCameraStream])
+  }, [screen, displayMode, isConnected, cameraOn, hasCameraEffect, syncCameraStream])
 
   // === AUTO-SCROLL CHAT TO LATEST ===
 
@@ -1495,7 +1649,87 @@ export default function App() {
       </div>
       <div className="video-grid">
         <div className="video-tile local-tile" ref={localTileRef}>
-          <video ref={videoRef} className={!cameraOn ? 'local-video is-hidden' : displayMode==='avatar' ? 'local-video video-offscreen' : 'local-video'} autoPlay muted playsInline/>{displayMode==='avatar' ? (
+          <video ref={videoRef} className={!cameraOn ? 'local-video is-hidden' : (displayMode==='avatar' || hasCameraEffect) ? 'local-video video-offscreen' : 'local-video'} autoPlay muted playsInline/>
+          {displayMode==='face' && cameraOn && (
+            <canvas ref={fxCanvasRef} className={hasCameraEffect ? 'local-video' : 'local-video is-hidden'} />
+          )}
+          {displayMode==='face' && (
+            <div className="tile-menu-wrap" ref={videoMenuRef}>
+              <button
+                type="button"
+                className="tile-menu-btn"
+                aria-label="Camera backgrounds and filters"
+                aria-expanded={videoMenuOpen}
+                onClick={() => {
+                  setVideoMenuOpen((o) => !o)
+                  setVideoMenuSection(null)
+                }}
+              >
+                <MoreVertical size={16} />
+              </button>
+              {videoMenuOpen && (
+                <div className="tile-menu-dropdown" role="menu">
+                  {videoMenuSection === null && (
+                    <>
+                      <button type="button" className="tile-menu-item" onClick={() => setVideoMenuSection('backgrounds')}>
+                        <span>Backgrounds</span>
+                        <span className="tile-menu-val">{BACKGROUND_OPTIONS.find(b => b.id === bgEffect)?.label || 'Original'}</span>
+                      </button>
+                      <button type="button" className="tile-menu-item" onClick={() => setVideoMenuSection('filters')}>
+                        <span>Filters</span>
+                        <span className="tile-menu-val">{FILTER_OPTIONS.find(f => f.id === filterEffect)?.label || 'Normal'}</span>
+                      </button>
+                    </>
+                  )}
+                  {videoMenuSection === 'backgrounds' && (
+                    <>
+                      <button type="button" className="tile-menu-back" onClick={() => setVideoMenuSection(null)}>
+                        ← Backgrounds
+                      </button>
+                      {BACKGROUND_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={`tile-menu-item ${bgEffect === opt.id ? 'active' : ''}`}
+                          onClick={() => {
+                            setBgEffect(opt.id)
+                            setVideoMenuOpen(false)
+                            setVideoMenuSection(null)
+                          }}
+                        >
+                          <span>{opt.label}</span>
+                          {bgEffect === opt.id && <Check size={14} />}
+                        </button>
+                      ))}
+                    </>
+                  )}
+                  {videoMenuSection === 'filters' && (
+                    <>
+                      <button type="button" className="tile-menu-back" onClick={() => setVideoMenuSection(null)}>
+                        ← Filters
+                      </button>
+                      {FILTER_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={`tile-menu-item ${filterEffect === opt.id ? 'active' : ''}`}
+                          onClick={() => {
+                            setFilterEffect(opt.id)
+                            setVideoMenuOpen(false)
+                            setVideoMenuSection(null)
+                          }}
+                        >
+                          <span>{opt.label}</span>
+                          {filterEffect === opt.id && <Check size={14} />}
+                        </button>
+                      ))}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+          {displayMode==='avatar' ? (
             <div className="avatar-stage">
               <div
                 ref={localAvatarBoxRef}
@@ -1531,7 +1765,8 @@ export default function App() {
   const remoteVideoStream = remoteStreams.find(s=>(s.participantIdentity===p.id || s.participantIdentity===p.name) && s.kind==='video')
   const remoteAudioStream = remoteStreams.find(s=>(s.participantIdentity===p.id || s.participantIdentity===p.name) && s.kind==='audio')
   const avatar = remoteAvatars[p.id]
-  return <RemoteVideoTile key={p.id} p={p} stream={remoteVideoStream} audioStream={remoteAudioStream} avatar={avatar} />
+  const camState = remoteCameraStates[p.id] ?? remoteCameraStates[p.name]
+  return <RemoteVideoTile key={p.id} p={p} stream={remoteVideoStream} audioStream={remoteAudioStream} avatar={avatar} cameraState={camState} />
 })}
         {fx && <div className={`fx-layer fx-${fx.type}`} key={fx.id} aria-hidden="true">{fx.type==='smile' && Array.from({length:18},(_,i)=><i key={i} style={{'--x':`${(i*37)%100}%`,'--d':`${(i%6)*0.18}s`,'--s':`${6+(i%4)*3}px`}}/>)}{fx.type==='surprised' && <><b/><b/><b/></>}{fx.type==='blink' && Array.from({length:6},(_,i)=><i key={i} style={{'--x':`${15+i*14}%`,'--d':`${i*0.1}s`}}/>)}</div>}
         {participants.length===0 && <div className="invite-tile"><div className="invite-icon"><Users size={25}/></div><b>Your people go here</b><span>Share the room code to invite friends.</span>
@@ -1596,12 +1831,19 @@ export default function App() {
           {participants.length === 0 ? (
             <div className="no-participants">No participants yet. Share the room code to invite friends.</div>
           ) : (
-            participants.map(p => (
-              <div key={p.id} className="participant-item">
-                <span className="placeholder-avatar">{p.name?.slice(0,1).toUpperCase()}</span>
-                <span>{p.name}{p.id === socketRef.current?.id ? ' (You)' : ''}</span>
-              </div>
-            ))
+            participants.map(p => {
+              const isSelf = p.id === socketRef.current?.id
+              const isCamOn = isSelf ? cameraOn : Boolean(remoteCameraStates[p.id] ?? remoteCameraStates[p.name])
+              return (
+                <div key={p.id} className="participant-item">
+                  <span className="placeholder-avatar">{p.name?.slice(0,1).toUpperCase()}</span>
+                  <span>{p.name}{isSelf ? ' (You)' : ''}</span>
+                  <span className={`participant-cam-status ${isCamOn ? 'on' : 'off'}`} title={isCamOn ? 'Camera ON' : 'Camera OFF'}>
+                    {isCamOn ? <Video size={13}/> : <VideoOff size={13}/>}
+                  </span>
+                </div>
+              )
+            })
           )}
         </div>
       ) : (
