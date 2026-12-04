@@ -7,7 +7,7 @@ import {
   FilesetResolver
 } from '@mediapipe/tasks-vision'
 import { getBackendUrl } from './config'
-import { Copy, Send, Sparkles, MessageCircle, Mic, MicOff, Plus, LogIn, ShieldCheck, Smile, Users, Video, VideoOff, MoreVertical, Check, Palette, Layers, Crown, UserMinus } from 'lucide-react'
+import { Copy, Send, Sparkles, MessageCircle, Mic, MicOff, Plus, LogIn, ShieldCheck, Smile, Users, Video, VideoOff, MoreVertical, Check, Palette, Layers, Crown, UserMinus, Globe, Tv, Music, Gamepad2, Shield, Hand, Maximize2, Minimize2, ArrowLeft } from 'lucide-react'
 import { BACKGROUND_OPTIONS, AVATAR_BACKGROUND_OPTIONS, FILTER_OPTIONS, createCameraEffectProcessor } from './cameraEffects.js'
 import { WEBSITE_THEMES, getSavedTheme, applyWebsiteTheme } from './themes.js'
 import TogetherSpace from './TogetherSpace.jsx'
@@ -227,6 +227,7 @@ export default function App() {
   const [gameState, setGameState] = useState(null)
   const [gameError, setGameError] = useState('')
   const [returnHint, setReturnHint] = useState('')
+  const [modeSwitchWarn, setModeSwitchWarn] = useState('')
   const [effectsOn, setEffectsOn] = useState(true)
   const [sensitivity, setSensitivity] = useState(1)
   const [localParams, setLocalParams] = useState(NEUTRAL)
@@ -260,6 +261,8 @@ export default function App() {
   const funTipTimerRef = useRef(null)
   const themeMenuRef = useRef(null)
   const togetherRootRef = useRef(null)
+  const prevTogetherActiveRef = useRef(false)
+  const modeSwitchTimerRef = useRef(null)
   const userToggledCameraOffRef = useRef(false)
   const videoRef = useRef(null)
   const chatRef = useRef(null)
@@ -538,8 +541,18 @@ export default function App() {
 
     socket.on('together-state', (state) => {
       setTogetherState(state)
-      if (state?.active && !state?.wasClosedLocally) setTogetherOpen(true)
-      else if (state && state.active === false && !state.pendingRequest) setTogetherOpen(false)
+      const wasActive = prevTogetherActiveRef.current
+      prevTogetherActiveRef.current = Boolean(state?.active)
+      if (state?.active && !wasActive) {
+        setTogetherOpen(true)
+        setTogetherFullscreen(true)
+        requestAnimationFrame(() => {
+          togetherRootRef.current?.requestFullscreen?.().catch?.(() => {})
+        })
+      } else if (state && state.active === false && !state.pendingRequest) {
+        setTogetherOpen(false)
+        setTogetherFullscreen(false)
+      }
     })
 
     socket.on('together-denied', (payload) => {
@@ -626,6 +639,12 @@ export default function App() {
       setGameState(null)
       setGameError('')
       setReturnHint('')
+      setModeSwitchWarn('')
+      prevTogetherActiveRef.current = false
+      if (modeSwitchTimerRef.current) {
+        clearTimeout(modeSwitchTimerRef.current)
+        modeSwitchTimerRef.current = null
+      }
       setThemeMenuOpen(false)
       stopScreenShare?.().catch?.(() => {})
 
@@ -865,6 +884,16 @@ export default function App() {
   }
 
   function chooseMode(m) {
+    if (togetherOpen && m !== displayMode) {
+      const msg =
+        displayMode === 'face'
+          ? '📷 Want to switch to Living Avatar? Exit Together Space first, then change your mode!'
+          : '✨ Want to switch to Live Camera? Exit Together Space first, then change your mode!'
+      setModeSwitchWarn(msg)
+      if (modeSwitchTimerRef.current) clearTimeout(modeSwitchTimerRef.current)
+      modeSwitchTimerRef.current = setTimeout(() => setModeSwitchWarn(''), 4200)
+      return
+    }
     modeRef.current = m
     setDisplayMode(m)
     sendAvatarState({ mode: m })
@@ -1746,41 +1775,6 @@ export default function App() {
       </div>
     </header>
 
-    {/* Equal-approval Together Space request & return notifications */}
-    {togetherState?.pendingRequest && (
-      <div className="ts-global-banner" role="status">
-        <span>
-          <b>{togetherState.pendingRequest.requesterName}</b> wants to start Together Space (<b>{togetherState.pendingRequest.tab}</b>). Everyone must approve.
-        </span>
-        {togetherState.pendingRequest.approversNeeded?.includes(socketRef.current?.id) &&
-          !togetherState.pendingRequest.approvals?.[socketRef.current?.id] && (
-          <div className="ts-banner-btns">
-            <button
-              type="button"
-              className="primary"
-              onClick={() => socketRef.current?.emit('together-respond', {
-                room: roomCode,
-                requestId: togetherState.pendingRequest.id,
-                allow: true,
-              })}
-            >
-              Allow
-            </button>
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => socketRef.current?.emit('together-respond', {
-                room: roomCode,
-                requestId: togetherState.pendingRequest.id,
-                allow: false,
-              })}
-            >
-              Deny
-            </button>
-          </div>
-        )}
-      </div>
-    )}
     {!togetherOpen && returnHint && (
       <div className="ts-global-banner" role="status">
         <span>{returnHint}</span>
@@ -1793,6 +1787,46 @@ export default function App() {
       ref={togetherRootRef}
       className={`room-layout ${togetherOpen ? 'together-expanded' : ''} ${togetherOpen && togetherFullscreen ? 'together-fullscreen' : ''}`}
     >
+      {togetherState?.pendingRequest && (
+        <div className="ts-global-banner ts-inner-banner" role="status">
+          <span>
+            <b>{togetherState.pendingRequest.requesterName}</b> wants to start Together Space (<b>{togetherState.pendingRequest.tab}</b>). Everyone must approve.
+          </span>
+          {togetherState.pendingRequest.approversNeeded?.includes(socketRef.current?.id) &&
+            !togetherState.pendingRequest.approvals?.[socketRef.current?.id] && (
+            <div className="ts-banner-btns">
+              <button
+                type="button"
+                className="primary"
+                onClick={() => socketRef.current?.emit('together-respond', {
+                  room: roomCode,
+                  requestId: togetherState.pendingRequest.id,
+                  allow: true,
+                })}
+              >
+                Allow
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => socketRef.current?.emit('together-respond', {
+                  room: roomCode,
+                  requestId: togetherState.pendingRequest.id,
+                  allow: false,
+                })}
+              >
+                Deny
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {modeSwitchWarn && (
+        <div className="ts-global-banner ts-inner-banner" role="alert">
+          <span>{modeSwitchWarn}</span>
+          <button type="button" className="secondary" onClick={() => setModeSwitchWarn('')}>OK</button>
+        </div>
+      )}
       <section className="stage">
       <div className="stage-top"><div><span className="eyebrow">YOUR SPACE</span><h2>Good to see you, {name}.</h2></div><div className="mode-switch"><button type="button" className={mode==='normal'?'selected':''} onClick={()=>showFunTip('mode')}>Normal</button><button type="button" className={mode==='interactive'?'selected':''} onClick={()=>showFunTip('mode')}><Sparkles size={14}/> Interactive</button>{funTip === 'mode' && <div className="fun-tip" role="status" onClick={() => setFunTip(null)}>😂 Plot twist! This button is just here to look important. It doesn't actually do anything!</div>}</div></div>
       <div className="studio">
@@ -1860,15 +1894,19 @@ export default function App() {
             setReturnHint('')
             if (togetherOpen) {
               setTogetherOpen(false)
-      setTogetherFullscreen(false)
-      if (typeof document !== 'undefined' && document.fullscreenElement) {
-        document.exitFullscreen?.().catch?.(() => {})
-      }
+              setTogetherFullscreen(false)
+              if (typeof document !== 'undefined' && document.fullscreenElement) {
+                document.exitFullscreen?.().catch?.(() => {})
+              }
               setReturnHint('Miss the hangout? You can jump back into Together Space anytime by tapping the button again!')
               return
             }
             if (togetherState?.active) {
               setTogetherOpen(true)
+              setTogetherFullscreen(true)
+              requestAnimationFrame(() => {
+                togetherRootRef.current?.requestFullscreen?.().catch?.(() => {})
+              })
             } else {
               socketRef.current?.emit('together-request', { room: roomCode, tab: 'browse' })
             }
@@ -1878,6 +1916,33 @@ export default function App() {
         </button>
       </div>
       <div className={`stage-workspace ${togetherOpen ? 'together-active' : ''}`}>
+      <div className={togetherOpen ? 'ts-expanded-top-row' : 'ts-normal-grid-wrap'}>
+        {togetherOpen && (
+          <div className="ts-tabs ts-top-tabs" role="tablist">
+            {[
+              { id: 'browse', label: 'Browse Together', icon: Globe },
+              { id: 'watch', label: 'Watch Together', icon: Tv },
+              { id: 'listen', label: 'Listen Together', icon: Music },
+              { id: 'games', label: 'Games', icon: Gamepad2 },
+            ].map((t) => {
+              const Icon = t.icon
+              const isHost = Boolean(togetherState?.hostId && togetherState.hostId === socketRef.current?.id)
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  className={(togetherState?.tab || 'browse') === t.id ? 'active' : ''}
+                  onClick={() => {
+                    if (isHost) socketRef.current?.emit('together-update', { room: roomCode, tab: t.id })
+                    else socketRef.current?.emit('together-request', { room: roomCode, tab: t.id })
+                  }}
+                >
+                  <Icon size={14} /> {t.label}
+                </button>
+              )
+            })}
+          </div>
+        )}
       <div className={`video-grid ${togetherOpen ? 'together-strip' : ''}`}>
         <div className="video-tile local-tile" ref={localTileRef}>
           <video ref={videoRef} className={!cameraOn ? 'local-video is-hidden' : (displayMode==='avatar' || hasCameraEffect) ? 'local-video video-offscreen' : 'local-video'} autoPlay muted playsInline/>
@@ -2098,6 +2163,57 @@ export default function App() {
           </b><span>You can use this code to invite your friends.</span>
           <button className="secondary" onClick={()=>copyToClipboard(`${window.location.origin}/join/${roomCode}`, setStatus, 'Link copied!') }><Copy size={15}/> Copy link</button></div>}
       </div>
+        {togetherOpen && (() => {
+          const isHost = Boolean(togetherState?.hostId && togetherState.hostId === socketRef.current?.id)
+          return (
+            <div className="ts-top-right-controls">
+              <div className="ts-top-right-row">
+                {togetherState?.hostName && (
+                  <span className="ts-host-badge">
+                    <Shield size={12} /> Host: {togetherState.hostName}
+                  </span>
+                )}
+                {!isHost && togetherState?.active && (
+                  <button type="button" className="secondary" onClick={() => socketRef.current?.emit('together-request-stop', { room: roomCode })}>
+                    <Hand size={13} /> Request to Stop
+                  </button>
+                )}
+                {isHost && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={async () => {
+                      await stopScreenShare()
+                      socketRef.current?.emit('together-stop', { room: roomCode })
+                    }}
+                  >
+                    Stop Sharing
+                  </button>
+                )}
+                <button type="button" className="secondary" onClick={toggleTogetherFullscreen} title="Toggle fullscreen">
+                  {togetherFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                </button>
+              </div>
+              <div className="ts-top-right-row">
+                <button
+                  type="button"
+                  className="primary ts-return-btn"
+                  onClick={() => {
+                    setTogetherOpen(false)
+                    setTogetherFullscreen(false)
+                    if (typeof document !== 'undefined' && document.fullscreenElement) {
+                      document.exitFullscreen?.().catch?.(() => {})
+                    }
+                    setReturnHint('Miss the hangout? You can jump back into Together Space anytime by tapping the button again!')
+                  }}
+                >
+                  <ArrowLeft size={14} /> Return to Room
+                </button>
+              </div>
+            </div>
+          )
+        })()}
+      </div>
       {togetherOpen && (
         <TogetherSpace
           socket={socketRef.current}
@@ -2113,6 +2229,7 @@ export default function App() {
           stopScreenShare={stopScreenShare}
           isFullscreen={togetherFullscreen}
           onToggleFullscreen={toggleTogetherFullscreen}
+          hideTopBar={true}
           onClose={() => {
             setTogetherOpen(false)
             setTogetherFullscreen(false)

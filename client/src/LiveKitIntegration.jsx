@@ -195,24 +195,18 @@ export function useLiveKit(roomCode, name, socketRef) {
         setDemoMode(false)
       }
 
-      // Reuse existing stream if provided; otherwise request HD audio/video with fallback
+      // Reuse existing stream if provided; otherwise request audio-only so camera starts OFF by default
       let stream = existingStream || null
       if (!stream) {
         try {
           stream = await navigator.mediaDevices.getUserMedia({
-            video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } },
             audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
           })
-        } catch (mediaErr) {
+        } catch {
           try {
-            stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true })
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true })
           } catch {
-            // Fall back to audio-only if camera isn't available yet
-            try {
-              stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-            } catch {
-              stream = null
-            }
+            stream = null
           }
         }
       }

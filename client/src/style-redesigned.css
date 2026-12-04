@@ -48,8 +48,8 @@
   --surface-1:#FFFFFF;
   --surface-2:#E2E8F0;
   --field:#F1F5F9;
-  --plum:#334155;
-  --plum-hi:#475569;
+  --plum:#123B3A;
+  --plum-hi:#1A5250;
   --gold:#EA580C;
   --gold-soft:#FB923C;
   --on-gold:#FFFFFF;
@@ -2316,4 +2316,107 @@ no-participants{
   .room-layout.together-expanded{grid-template-columns:1fr;height:auto}
   .room-layout.together-expanded .sidebar{height:300px;max-height:320px}
   .ts-carrom-canvas{width:min(84vw, 420px)}
+}
+
+/* === FINAL TOGETHER SPACE ANNOTATED LAYOUT REFINEMENTS === */
+.ts-inner-banner{
+  grid-column:1 / -1;
+  border-radius:10px;
+}
+.ts-normal-grid-wrap{
+  display:contents;
+}
+.ts-expanded-top-row{
+  display:grid;
+  grid-template-columns:auto 1fr auto;
+  align-items:center;
+  gap:12px;
+  min-height:108px;
+}
+.ts-top-tabs{
+  display:flex;
+  flex-wrap:wrap;
+  gap:6px;
+  max-width:340px;
+}
+.room-layout.together-expanded .stage-workspace.together-active .video-grid.together-strip{
+  justify-content:center;
+  align-items:center;
+  height:108px;
+  min-height:104px;
+  max-height:122px;
+}
+.room-layout.together-expanded .stage-workspace.together-active .video-grid.together-strip .video-tile{
+  flex:0 0 156px;
+  min-width:144px;
+  height:104px;
+}
+.ts-top-right-controls{
+  display:flex;
+  flex-direction:column;
+  align-items:flex-end;
+  gap:6px;
+}
+.ts-top-right-row{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+  justify-content:flex-end;
+}
+.ts-return-btn{
+  padding:6px 12px;
+  font-size:12px;
+  border-radius:10px;
+}
+.room-layout.together-expanded .stage-workspace.together-active{
+  grid-template-rows:auto minmax(0, 1fr);
+}
+.room-layout.together-expanded .ts-media-wrap,
+.room-layout.together-expanded .ts-games-picker,
+.room-layout.together-expanded .ts-game-stage{
+  max-width:none;
+}
+.room-layout.together-expanded .ts-url-bar button{
+  width:auto;
+  flex:0 0 auto;
+}
+.room-layout.together-expanded .ts-stage-frame{
+  min-height:46vh;
+}
+.room-layout.together-expanded.together-fullscreen .ts-stage-frame{
+  min-height:58vh;
+}
+.room-layout.together-expanded .ts-carrom-canvas{
+  width:min(62vh, 560px);
+}
+.room-layout.together-expanded .ts-chess-board{
+  grid-template-columns:repeat(8, clamp(46px, 7vh, 72px));
+}
+.room-layout.together-expanded .ts-chess-sq{
+  width:clamp(46px, 7vh, 72px);
+  height:clamp(46px, 7vh, 72px);
+  font-size:clamp(28px, 4.4vh, 46px);
+}
+.room-layout.together-expanded .sidebar{
+  height:64vh;
+  max-height:580px;
+  min-height:320px;
+}
+.ts-watch-tip{
+  font-size:11.5px;
+  color:var(--silver-muted);
+  background:var(--surface-1);
+  border:1px solid var(--line);
+  border-radius:8px;
+  padding:5px 10px;
+}
+@media (max-width:1100px){
+  .ts-expanded-top-row{
+    grid-template-columns:1fr;
+    justify-items:center;
+  }
+  .ts-top-right-controls{
+    align-items:center;
+  }
 }

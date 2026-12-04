@@ -29,7 +29,7 @@ export const WEBSITE_THEMES = [
   {
     id: 'arctic-ember',
     name: 'Arctic Ember',
-    swatches: ['#F3F7FB', '#475569', '#F97316'],
+    swatches: ['#F3F7FB', '#123B3A', '#F97316'],
   },
 ]
 

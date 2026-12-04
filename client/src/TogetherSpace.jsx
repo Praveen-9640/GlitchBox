@@ -61,6 +61,7 @@ export default function TogetherSpace({
   stopScreenShare,
   isFullscreen,
   onToggleFullscreen,
+  hideTopBar = false,
   onClose,
 }) {
   const [urlInput, setUrlInput] = useState(togetherState?.url || '')
@@ -220,52 +221,54 @@ export default function TogetherSpace({
 
   return (
     <div className="together-workspace">
-      <div className="ts-topbar">
-        <div className="ts-tabs" role="tablist">
-          {[
-            { id: 'browse', label: 'Browse Together', icon: Globe },
-            { id: 'watch', label: 'Watch Together', icon: Tv },
-            { id: 'listen', label: 'Listen Together', icon: Music },
-            { id: 'games', label: 'Games', icon: Gamepad2 },
-          ].map((t) => {
-            const Icon = t.icon
-            return (
-              <button
-                key={t.id}
-                type="button"
-                className={activeTab === t.id ? 'active' : ''}
-                onClick={() => emitTab(t.id)}
-              >
-                <Icon size={14} /> {t.label}
-              </button>
-            )
-          })}
-        </div>
+      {!hideTopBar && (
+        <div className="ts-topbar">
+          <div className="ts-tabs" role="tablist">
+            {[
+              { id: 'browse', label: 'Browse Together', icon: Globe },
+              { id: 'watch', label: 'Watch Together', icon: Tv },
+              { id: 'listen', label: 'Listen Together', icon: Music },
+              { id: 'games', label: 'Games', icon: Gamepad2 },
+            ].map((t) => {
+              const Icon = t.icon
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  className={activeTab === t.id ? 'active' : ''}
+                  onClick={() => emitTab(t.id)}
+                >
+                  <Icon size={14} /> {t.label}
+                </button>
+              )
+            })}
+          </div>
 
-        <div className="ts-actions">
-          {togetherState?.hostName && (
-            <span className="ts-host-badge">
-              <Shield size={12} /> Host: {togetherState.hostName}
-            </span>
-          )}
-          {!isHost && togetherState?.active && (
-            <button type="button" className="secondary" onClick={() => socket?.emit('together-request-stop', { room: roomCode })}>
-              <Hand size={13} /> Request to Stop
+          <div className="ts-actions">
+            {togetherState?.hostName && (
+              <span className="ts-host-badge">
+                <Shield size={12} /> Host: {togetherState.hostName}
+              </span>
+            )}
+            {!isHost && togetherState?.active && (
+              <button type="button" className="secondary" onClick={() => socket?.emit('together-request-stop', { room: roomCode })}>
+                <Hand size={13} /> Request to Stop
+              </button>
+            )}
+            {isHost && (
+              <button type="button" className="secondary" onClick={handleStopSharing}>
+                Stop Sharing
+              </button>
+            )}
+            <button type="button" className="secondary" onClick={onToggleFullscreen} title="Toggle fullscreen">
+              {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
             </button>
-          )}
-          {isHost && (
-            <button type="button" className="secondary" onClick={handleStopSharing}>
-              Stop Sharing
+            <button type="button" className="primary ts-return-btn" onClick={onClose}>
+              <ArrowLeft size={14} /> Return to Room
             </button>
-          )}
-          <button type="button" className="secondary" onClick={onToggleFullscreen} title="Toggle fullscreen">
-            {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-          </button>
-          <button type="button" className="primary ts-return-btn" onClick={onClose}>
-            <ArrowLeft size={14} /> Return to Room
-          </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {togetherState?.lastNotice && (
         <div className="ts-notice">{togetherState.lastNotice}</div>
@@ -373,6 +376,11 @@ export default function TogetherSpace({
 
             {urlError && <div className="ts-notice error"><AlertCircle size={14} /> {urlError}</div>}
             {screenNotice && <div className="ts-notice">{screenNotice}</div>}
+            {activeTab === 'watch' && (
+              <div className="ts-watch-tip">
+                💡 Want everyone to watch together? Use the playback controls provided instead of tapping directly on the video. Play and Pause actions will stay synchronized for everyone!
+              </div>
+            )}
 
             <div className="ts-stage-frame">
               {togetherState?.mode === 'screen' ? (
