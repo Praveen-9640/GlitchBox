@@ -41,25 +41,6 @@
   --line-strong:#6FFFE947;
   --bg-glow:#FF7EB626;
 }
-[data-theme="arctic-ember"]{
-  color-scheme:light;
-  --charcoal:#EEF3F8;
-  --surface-0:#F8FAFC;
-  --surface-1:#FFFFFF;
-  --surface-2:#E2E8F0;
-  --field:#F1F5F9;
-  --plum:#123B3A;
-  --plum-hi:#1A5250;
-  --gold:#EA580C;
-  --gold-soft:#FB923C;
-  --on-gold:#FFFFFF;
-  --silver:#0F172A;
-  --silver-muted:#334155;
-  --silver-dim:#64748B;
-  --line:#0F172A1A;
-  --line-strong:#0F172A33;
-  --bg-glow:#FB923C24;
-}
 [data-theme="royal-aurora"]{
   --charcoal:#15081B;
   --surface-0:#1D0C26;
@@ -144,9 +125,9 @@ body{
   color:var(--silver);
 }
 .landing{
-  max-width:1240px;
+  max-width:1160px;
   margin:auto;
-  padding:28px 5vw 24px;
+  padding:18px 5vw 16px;
   min-height:100vh;
 }
 .nav,.room-header{
@@ -179,8 +160,8 @@ body{
   display:grid;
   grid-template-columns:1fr 1fr;
   align-items:center;
-  gap:40px;
-  padding:90px 0 76px;
+  gap:28px;
+  padding:36px 0 32px;
 }
 .eyebrow{
   display:flex;
@@ -199,9 +180,9 @@ body{
   box-shadow:0 0 12px #EAAA0099;
 }
 .hero h1{
-  font:800 clamp(54px,7vw,86px)/1.02 Manrope,sans-serif;
-  letter-spacing:-5px;
-  margin:24px 0;
+  font:800 clamp(36px,4.8vw,60px)/1.04 Manrope,sans-serif;
+  letter-spacing:-3px;
+  margin:14px 0;
 }
 .hero h1 span{
   background:linear-gradient(90deg,var(--silver),var(--gold));
@@ -210,9 +191,9 @@ body{
 }
 .lead{
   color:var(--silver-muted);
-  line-height:1.8;
-  max-width:490px;
-  font-size:16px;
+  line-height:1.6;
+  max-width:440px;
+  font-size:14.5px;
 }
 .entry-card{
   margin-top:30px;
@@ -286,10 +267,11 @@ body{
   margin-top:13px;
 }
 .hero-art{
-  height:440px;
+  height:340px;
   position:relative;
   display:grid;
   place-items:center;
+  transform:scale(0.88);
 }
 .center-orb{
   width:170px;
@@ -402,7 +384,7 @@ body{
 .feature-strip{
   border-top:1px solid var(--line);
   border-bottom:1px solid var(--line);
-  padding:24px 0;
+  padding:14px 0;
   display:grid;
   grid-template-columns:repeat(3,1fr);
   gap:20px;
@@ -2418,5 +2400,94 @@ no-participants{
   }
   .ts-top-right-controls{
     align-items:center;
+  }
+}
+
+/* === COMPACT APPROVAL BANNER, LARGER PARTICIPANT TILES & MOBILE LANDSCAPE === */
+.room-layout.together-expanded:has(> .ts-inner-banner){
+  grid-template-rows:auto minmax(0, 1fr);
+}
+.ts-inner-banner{
+  padding:7px 14px;
+  min-height:0;
+  align-self:start;
+}
+.room-layout.together-expanded .stage-workspace.together-active .ts-expanded-top-row{
+  min-height:126px;
+}
+.room-layout.together-expanded .stage-workspace.together-active .video-grid.together-strip{
+  flex:1;
+  width:100%;
+  justify-content:center;
+  align-items:stretch;
+  gap:12px;
+  height:128px;
+  min-height:118px;
+  max-height:138px;
+}
+.room-layout.together-expanded .stage-workspace.together-active .video-grid.together-strip .video-tile{
+  flex:1 1 210px;
+  max-width:290px;
+  min-width:170px;
+  height:126px;
+}
+.room-layout.together-expanded .sidebar{
+  height:100%;
+  max-height:none;
+  min-height:280px;
+  align-self:stretch;
+}
+.ts-rotate-overlay{
+  position:fixed;
+  inset:0;
+  z-index:120;
+  background:var(--charcoal);
+  color:var(--silver);
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  text-align:center;
+  padding:24px;
+  gap:16px;
+}
+.ts-rotate-phone-icon{
+  width:64px;
+  height:104px;
+  border:3px solid var(--gold);
+  border-radius:14px;
+  display:grid;
+  place-items:center;
+  font-size:28px;
+  animation:rotatePhone 2.2s ease-in-out infinite;
+}
+@keyframes rotatePhone{
+  0%,20%{transform:rotate(0deg)}
+  50%,80%{transform:rotate(-90deg)}
+  100%{transform:rotate(0deg)}
+}
+.ts-rotate-actions{
+  display:flex;
+  gap:10px;
+  flex-wrap:wrap;
+  justify-content:center;
+}
+@media (max-width:900px) and (orientation:landscape){
+  .room-layout.together-expanded{
+    grid-template-columns:minmax(0, 1fr) 230px;
+    height:100vh;
+  }
+  .room-layout.together-expanded .stage-workspace.together-active .ts-expanded-top-row{
+    grid-template-columns:auto 1fr auto;
+    min-height:82px;
+  }
+  .room-layout.together-expanded .stage-workspace.together-active .video-grid.together-strip{
+    height:82px;
+    min-height:76px;
+  }
+  .room-layout.together-expanded .stage-workspace.together-active .video-grid.together-strip .video-tile{
+    flex:0 0 120px;
+    min-width:110px;
+    height:78px;
   }
 }

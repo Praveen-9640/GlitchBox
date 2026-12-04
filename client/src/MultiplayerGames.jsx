@@ -299,11 +299,8 @@ export default function MultiplayerGames({ socket, roomCode, myId, gameState, ga
                 <p>{g.desc}</p>
               </div>
               <div className="ts-game-card-actions">
-                <button type="button" className="secondary" onClick={() => emitJoin(g.id)}>
+                <button type="button" className="primary" onClick={() => emitJoin(g.id)}>
                   Join Lobby
-                </button>
-                <button type="button" className="primary" onClick={() => emitStart(g.id)}>
-                  Start
                 </button>
               </div>
             </div>
@@ -343,12 +340,14 @@ export default function MultiplayerGames({ socket, roomCode, myId, gameState, ga
         <div className="ts-game-controls">
           {!lobby.some((p) => p.id === myId) && (
             <button type="button" className="secondary" onClick={() => emitJoin(activeType)}>
-              <Users size={14} /> Join
+              <Users size={14} /> Join Lobby
             </button>
           )}
-          <button type="button" className="secondary" onClick={() => (state ? emitReset() : emitStart(activeType))}>
-            <RotateCcw size={14} /> {state ? 'Restart' : 'Start Match'}
-          </button>
+          {state && (
+            <button type="button" className="secondary" onClick={emitReset}>
+              <RotateCcw size={14} /> Restart
+            </button>
+          )}
           <button type="button" className="secondary" onClick={emitContinue}>
             <X size={14} /> Back to Games
           </button>

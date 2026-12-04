@@ -26,17 +26,13 @@ export const WEBSITE_THEMES = [
     name: 'Midnight Sakura',
     swatches: ['#0B132B', '#FF7EB6', '#6FFFE9'],
   },
-  {
-    id: 'arctic-ember',
-    name: 'Arctic Ember',
-    swatches: ['#F3F7FB', '#123B3A', '#F97316'],
-  },
 ]
 
 export function getSavedTheme() {
   try {
     const saved = window.localStorage.getItem(THEME_STORAGE_KEY)
     if (saved && WEBSITE_THEMES.some((t) => t.id === saved)) return saved
+    if (saved) window.localStorage.removeItem(THEME_STORAGE_KEY)
   } catch {}
   return 'default'
 }

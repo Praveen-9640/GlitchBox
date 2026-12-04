@@ -228,6 +228,10 @@ export default function App() {
   const [gameError, setGameError] = useState('')
   const [returnHint, setReturnHint] = useState('')
   const [modeSwitchWarn, setModeSwitchWarn] = useState('')
+  const [isPortraitMobile, setIsPortraitMobile] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 900 && window.innerHeight > window.innerWidth : false
+  )
+  const [bypassRotatePrompt, setBypassRotatePrompt] = useState(false)
   const [effectsOn, setEffectsOn] = useState(true)
   const [sensitivity, setSensitivity] = useState(1)
   const [localParams, setLocalParams] = useState(NEUTRAL)
@@ -953,9 +957,29 @@ export default function App() {
     const onFsChange = () => {
       if (!document.fullscreenElement) setTogetherFullscreen(false)
     }
+    const onOrient = () => {
+      const portraitMobile = window.innerWidth <= 900 && window.innerHeight > window.innerWidth
+      setIsPortraitMobile(portraitMobile)
+      if (!portraitMobile) setBypassRotatePrompt(false)
+    }
     document.addEventListener('fullscreenchange', onFsChange)
-    return () => document.removeEventListener('fullscreenchange', onFsChange)
+    window.addEventListener('resize', onOrient)
+    window.addEventListener('orientationchange', onOrient)
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange)
+      window.removeEventListener('resize', onOrient)
+      window.removeEventListener('orientationchange', onOrient)
+    }
   }, [])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.screen?.orientation) return
+    if (togetherOpen && window.innerWidth <= 900) {
+      window.screen.orientation.lock?.('landscape').catch(() => {})
+    } else if (!togetherOpen) {
+      try { window.screen.orientation.unlock?.() } catch {}
+    }
+  }, [togetherOpen])
 
   function toggleTogetherFullscreen() {
     const el = togetherRootRef.current
@@ -1825,6 +1849,29 @@ export default function App() {
         <div className="ts-global-banner ts-inner-banner" role="alert">
           <span>{modeSwitchWarn}</span>
           <button type="button" className="secondary" onClick={() => setModeSwitchWarn('')}>OK</button>
+        </div>
+      )}
+      {togetherOpen && isPortraitMobile && !bypassRotatePrompt && (
+        <div className="ts-rotate-overlay" role="dialog" aria-label="Rotate phone to landscape">
+          <div className="ts-rotate-phone-icon" aria-hidden="true">📱</div>
+          <h3>Rotate your phone to landscape mode</h3>
+          <p>📱 Rotate your phone to landscape mode for the best FacePlay experience!</p>
+          <div className="ts-rotate-actions">
+            <button type="button" className="secondary" onClick={() => setBypassRotatePrompt(true)}>
+              Continue anyway
+            </button>
+            <button
+              type="button"
+              className="primary"
+              onClick={() => {
+                setTogetherOpen(false)
+                setTogetherFullscreen(false)
+                if (document.fullscreenElement) document.exitFullscreen?.().catch?.(() => {})
+              }}
+            >
+              Return to Room
+            </button>
+          </div>
         </div>
       )}
       <section className="stage">

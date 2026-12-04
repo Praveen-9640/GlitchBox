@@ -528,6 +528,31 @@ io.on('connection', (socket) => {
         entry.lobby.push({ id: socket.id, name: socket.data.name })
       }
     }
+
+    // Automatically start the game once minimum required players (2) have joined the lobby
+    if (!entry.state && entry.lobby.length >= 2) {
+      clearGameTimer(room)
+      entry.recorded = false
+      entry.continueVotes = {}
+      entry.playAgainVotes = {}
+      entry.state = createGameState(type, entry.lobby)
+      if (type === 'snake') {
+        entry.timer = setInterval(() => {
+          const cur = roomGames.get(room)
+          if (!cur || cur.type !== 'snake' || !cur.state) {
+            clearGameTimer(room)
+            return
+          }
+          const changed = stepSnakeGame(cur.state)
+          if (changed) {
+            recordGameHistory(room, cur)
+            io.to(room).emit('game-state', serializeGame(cur, room))
+            if (cur.state.gameOver) clearGameTimer(room)
+          }
+        }, 160)
+      }
+    }
+
     io.to(room).emit('game-state', serializeGame(entry, room))
     if (createdNew) {
       const label = GAME_LABELS[type] || type.toUpperCase()
