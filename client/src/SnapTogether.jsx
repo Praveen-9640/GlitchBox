@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Camera, Download, Edit3, RotateCcw, RotateCw, Sparkles, Timer, X } from 'lucide-react'
+import { Camera, Download, Edit3, Redo2, RotateCcw, RotateCw, Sparkles, Timer, Undo2, VideoOff, X } from 'lucide-react'
 
 const TEMPLATE_CATEGORIES = ['All', 'Classic Strips', 'Studio', 'Filter Booths', 'Special Formats']
 
@@ -113,6 +113,19 @@ const STICKER_GROUPS = [
   { group: 'Cute', items: ['🌸', '🦋', '🐾', '👑'] },
 ]
 
+const DEFAULT_EDITOR = {
+  filterId: 'natural',
+  frameId: 'white',
+  caption: 'FacePlay • SnapTogether',
+  brightness: 100,
+  contrast: 100,
+  cropZoom: 100,
+  offsetX: 0,
+  offsetY: 0,
+  rotation: 0,
+  stickers: [],
+}
+
 function RemoteStreamVideo({ stream, muted = true, className = '' }) {
   const ref = useRef(null)
   useEffect(() => {
@@ -152,6 +165,8 @@ export default function SnapTogether({
   open,
   roomCode,
   myName,
+  cameraOn = true,
+  remoteCameraStates = {},
   participants,
   remoteStreams,
   localVideoRef,
@@ -159,7 +174,6 @@ export default function SnapTogether({
   displayMode,
   snapState,
   onEmit,
-  onClose,
 }) {
   const [category, setCategory] = useState('All')
   const [countdown, setCountdown] = useState(null)
@@ -167,22 +181,17 @@ export default function SnapTogether({
   const [editing, setEditing] = useState(false)
   const [flashActive, setFlashActive] = useState(false)
 
-  // Editor state
-  const [filterId, setFilterId] = useState('natural')
-  const [frameId, setFrameId] = useState('white')
-  const [caption, setCaption] = useState('FacePlay • SnapTogether')
-  const [brightness, setBrightness] = useState(100)
-  const [contrast, setContrast] = useState(100)
-  const [cropZoom, setCropZoom] = useState(100)
-  const [offsetX, setOffsetX] = useState(0)
-  const [offsetY, setOffsetY] = useState(0)
-  const [rotation, setRotation] = useState(0)
-  const [stickers, setStickers] = useState([])
+  // Editor state with Undo / Redo history
+  const [editor, setEditor] = useState(DEFAULT_EDITOR)
+  const [undoStack, setUndoStack] = useState([])
+  const [redoStack, setRedoStack] = useState([])
   const [editedDataUrl, setEditedDataUrl] = useState(null)
 
   const previewTileRefs = useRef({})
   const localPreviewVideoRef = useRef(null)
   const editorCanvasRef = useRef(null)
+  const latestCaptureFnRef = useRef(null)
+  const countdownTimerRef = useRef(null)
 
   const activeTemplate = useMemo(
     () => TEMPLATES.find((t) => t.id === (snapState?.templateId || 'classic-4-strip')) || TEMPLATES[0],
@@ -194,57 +203,76 @@ export default function SnapTogether({
     [category]
   )
 
+  const peopleList = useMemo(() => {
+    const base = participants?.length ? participants : [{ id: 'local', name: myName || 'You', isMe: true }]
+    return Array.from(new Map(base.map((p) => [p.id || p.name, p])).values())
+  }, [participants, myName])
+
+  function findRemoteVideoStream(p) {
+    if (!remoteStreams?.length) return null
+    const exact = remoteStreams.find(
+      (s) => s.participantIdentity === p.id && s.kind === 'video' && !s.isScreenShare
+    )
+    if (exact) return exact
+    const sameNameCount = peopleList.filter((x) => x.name === p.name).length
+    if (sameNameCount === 1) {
+      return remoteStreams.find(
+        (s) => s.participantIdentity === p.name && s.kind === 'video' && !s.isScreenShare
+      ) || null
+    }
+    return null
+  }
+
+  function commitEditor(updater) {
+    setEditor((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : { ...prev, ...updater }
+      setUndoStack((u) => [...u.slice(-24), prev])
+      setRedoStack([])
+      return next
+    })
+  }
+
+  function handleUndo() {
+    if (!undoStack.length) return
+    const prev = undoStack[undoStack.length - 1]
+    setUndoStack((u) => u.slice(0, -1))
+    setRedoStack((r) => [...r, editor])
+    setEditor(prev)
+  }
+
+  function handleRedo() {
+    if (!redoStack.length) return
+    const next = redoStack[redoStack.length - 1]
+    setRedoStack((r) => r.slice(0, -1))
+    setUndoStack((u) => [...u, editor])
+    setEditor(next)
+  }
+
+  function handleResetEditor() {
+    commitEditor({
+      ...DEFAULT_EDITOR,
+      filterId: activeTemplate.defaultFilter || 'natural',
+    })
+  }
+
   useEffect(() => {
     const el = localPreviewVideoRef.current
     if (!el) return
-    const stream = localStream || localVideoRef?.current?.srcObject || null
-    if (stream && el.srcObject !== stream) {
-      el.srcObject = stream
+    const stream = cameraOn ? (localStream || localVideoRef?.current?.srcObject || null) : null
+    if (stream) {
+      if (el.srcObject !== stream) el.srcObject = stream
       el.play?.().catch(() => {})
+    } else {
+      el.srcObject = null
     }
-  }, [localStream, localVideoRef, open, displayMode])
-
-  // Listen for synchronized capture & retake events from server via custom window events
-  useEffect(() => {
-    if (!open) return
-    function onCaptureTrigger(e) {
-      const { captureAt, timerSec } = e.detail || {}
-      const targetAt = captureAt || Date.now() + (timerSec || 0) * 1000
-      setCapturedImage(null)
-      setEditing(false)
-      const tick = () => {
-        const remMs = targetAt - Date.now()
-        if (remMs <= 60) {
-          setCountdown(null)
-          performLocalCompositeCapture()
-          return
-        }
-        setCountdown(Math.ceil(remMs / 1000))
-        requestAnimationFrame(() => setTimeout(tick, 120))
-      }
-      tick()
-    }
-    function onRetakeTrigger() {
-      setCapturedImage(null)
-      setEditedDataUrl(null)
-      setEditing(false)
-      setCountdown(null)
-    }
-    window.addEventListener('faceplay-snap-capture', onCaptureTrigger)
-    window.addEventListener('faceplay-snap-retake', onRetakeTrigger)
-    return () => {
-      window.removeEventListener('faceplay-snap-capture', onCaptureTrigger)
-      window.removeEventListener('faceplay-snap-retake', onRetakeTrigger)
-    }
-  }, [open, activeTemplate, participants, remoteStreams, myName])
+  }, [localStream, localVideoRef, open, displayMode, cameraOn])
 
   function performLocalCompositeCapture() {
     setFlashActive(true)
     setTimeout(() => setFlashActive(false), 260)
 
     const tpl = activeTemplate
-    const people = participants?.length ? participants : [{ id: 'local', name: myName || 'You', isMe: true }]
-    const count = Math.min(4, Math.max(1, people.length))
+    const count = Math.min(4, Math.max(1, peopleList.length))
 
     const canvas = document.createElement('canvas')
     const isStrip = tpl.cols === 1 && tpl.slots >= 3
@@ -261,7 +289,6 @@ export default function SnapTogether({
     const innerW = canvas.width - pad * 2
     const innerH = canvas.height - pad * 2 - headerH - footerH
 
-    // Header text
     ctx.fillStyle = tpl.accent || '#18181b'
     ctx.font = '700 24px system-ui, -apple-system, sans-serif'
     ctx.textAlign = 'center'
@@ -286,7 +313,7 @@ export default function SnapTogether({
       const subW = slotW / subCols
       const subH = slotH / subRows
 
-      people.slice(0, 4).forEach((p, idx) => {
+      peopleList.slice(0, 4).forEach((p, idx) => {
         const sc = idx % subCols
         const sr = Math.floor(idx / subCols)
         const px = sx + sc * subW
@@ -295,7 +322,7 @@ export default function SnapTogether({
         const videoEl = tileEl?.querySelector?.('video')
         const canvasEl = tileEl?.querySelector?.('canvas')
 
-        if (videoEl && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+        if (videoEl && videoEl.readyState >= 2 && videoEl.videoWidth > 0 && videoEl.srcObject) {
           drawCoverImage(ctx, videoEl, px, py, subW, subH, !!p.isMe)
         } else if (canvasEl && canvasEl.width > 0) {
           drawCoverImage(ctx, canvasEl, px, py, subW, subH, false)
@@ -305,20 +332,21 @@ export default function SnapTogether({
           ctx.fillStyle = '#f5c451'
           ctx.font = '700 32px system-ui, sans-serif'
           ctx.textAlign = 'center'
-          ctx.fillText((p.name || 'G').slice(0, 1).toUpperCase(), px + subW / 2, py + subH / 2 + 10)
+          ctx.fillText((p.name || 'G').slice(0, 1).toUpperCase(), px + subW / 2, py + subH / 2 - 4)
+          ctx.fillStyle = '#cbd5e1'
+          ctx.font = '600 13px system-ui, sans-serif'
+          ctx.fillText('Camera off', px + subW / 2, py + subH / 2 + 22)
         }
 
-        // Participant name tag
-        ctx.fillStyle = 'rgba(0,0,0,0.58)'
-        ctx.fillRect(px + 8, py + subH - 28, Math.min(subW - 16, 130), 22)
+        ctx.fillStyle = 'rgba(0,0,0,0.62)'
+        ctx.fillRect(px + 8, py + subH - 28, Math.min(subW - 16, 145), 22)
         ctx.fillStyle = '#ffffff'
         ctx.font = '600 12px system-ui, sans-serif'
         ctx.textAlign = 'left'
-        ctx.fillText((p.name || 'Guest').slice(0, 14), px + 14, py + subH - 13)
+        ctx.fillText((p.name || 'Guest').slice(0, 16), px + 14, py + subH - 13)
       })
     }
 
-    // Footer caption
     ctx.fillStyle = tpl.accent || '#18181b'
     ctx.font = '600 18px system-ui, sans-serif'
     ctx.textAlign = 'center'
@@ -327,18 +355,65 @@ export default function SnapTogether({
     const url = canvas.toDataURL('image/png')
     setCapturedImage(url)
     setEditedDataUrl(url)
-    setFilterId(tpl.defaultFilter || 'natural')
+    setEditor({ ...DEFAULT_EDITOR, filterId: tpl.defaultFilter || 'natural' })
+    setUndoStack([])
+    setRedoStack([])
   }
 
-  // Re-render edited canvas whenever editor controls change
+  latestCaptureFnRef.current = performLocalCompositeCapture
+
+  // Synchronized countdown & retake listener (registered cleanly once per open)
+  useEffect(() => {
+    if (!open) return
+    function clearCountdownTimer() {
+      if (countdownTimerRef.current) {
+        clearTimeout(countdownTimerRef.current)
+        countdownTimerRef.current = null
+      }
+    }
+    function onCaptureTrigger(e) {
+      clearCountdownTimer()
+      const { captureAt, timerSec } = e.detail || {}
+      const targetAt = captureAt || Date.now() + (timerSec || 0) * 1000
+      setCapturedImage(null)
+      setEditing(false)
+      const tick = () => {
+        const remMs = targetAt - Date.now()
+        if (remMs <= 60) {
+          setCountdown(null)
+          latestCaptureFnRef.current?.()
+          return
+        }
+        setCountdown(Math.ceil(remMs / 1000))
+        countdownTimerRef.current = setTimeout(tick, 100)
+      }
+      tick()
+    }
+    function onRetakeTrigger() {
+      clearCountdownTimer()
+      setCapturedImage(null)
+      setEditedDataUrl(null)
+      setEditing(false)
+      setCountdown(null)
+    }
+    window.addEventListener('faceplay-snap-capture', onCaptureTrigger)
+    window.addEventListener('faceplay-snap-retake', onRetakeTrigger)
+    return () => {
+      clearCountdownTimer()
+      window.removeEventListener('faceplay-snap-capture', onCaptureTrigger)
+      window.removeEventListener('faceplay-snap-retake', onRetakeTrigger)
+    }
+  }, [open])
+
+  // Re-render edited canvas whenever editor state changes
   useEffect(() => {
     if (!capturedImage || !editorCanvasRef.current) return
     const img = new Image()
     img.onload = () => {
       const canvas = editorCanvasRef.current
       if (!canvas) return
-      const frame = FRAMES.find((f) => f.id === frameId) || FRAMES[0]
-      const filterObj = FILTERS.find((f) => f.id === filterId) || FILTERS[0]
+      const frame = FRAMES.find((f) => f.id === editor.frameId) || FRAMES[0]
+      const filterObj = FILTERS.find((f) => f.id === editor.filterId) || FILTERS[0]
       const pad = 28
       const footer = 52
       canvas.width = img.width + pad * 2
@@ -358,44 +433,38 @@ export default function SnapTogether({
 
       const filterParts = []
       if (filterObj.css !== 'none') filterParts.push(filterObj.css)
-      if (brightness !== 100) filterParts.push(`brightness(${brightness}%)`)
-      if (contrast !== 100) filterParts.push(`contrast(${contrast}%)`)
+      if (editor.brightness !== 100) filterParts.push(`brightness(${editor.brightness}%)`)
+      if (editor.contrast !== 100) filterParts.push(`contrast(${editor.contrast}%)`)
       ctx.filter = filterParts.length ? filterParts.join(' ') : 'none'
 
-      const cx = pad + img.width / 2 + offsetX
-      const cy = pad + img.height / 2 + offsetY
+      const cx = pad + img.width / 2 + editor.offsetX
+      const cy = pad + img.height / 2 + editor.offsetY
       ctx.translate(cx, cy)
-      ctx.rotate((rotation * Math.PI) / 180)
-      const z = cropZoom / 100
+      ctx.rotate((editor.rotation * Math.PI) / 180)
+      const z = editor.cropZoom / 100
       ctx.scale(z, z)
       ctx.drawImage(img, -img.width / 2, -img.height / 2, img.width, img.height)
       ctx.restore()
 
-      // Stickers
       ctx.filter = 'none'
-      stickers.forEach((st) => {
+      editor.stickers.forEach((st) => {
         ctx.font = `${st.size || 54}px system-ui, sans-serif`
         ctx.textAlign = 'center'
         ctx.textBaseline = 'middle'
         ctx.fillText(st.emoji, (st.x / 100) * canvas.width, (st.y / 100) * canvas.height)
       })
 
-      // Caption
       ctx.fillStyle = frame.text
       ctx.font = '700 22px system-ui, sans-serif'
       ctx.textAlign = 'center'
-      ctx.fillText(caption || 'FacePlay • SnapTogether', canvas.width / 2, canvas.height - 20)
+      ctx.fillText(editor.caption || 'FacePlay • SnapTogether', canvas.width / 2, canvas.height - 20)
 
       setEditedDataUrl(canvas.toDataURL('image/png'))
     }
     img.src = capturedImage
-  }, [capturedImage, filterId, frameId, caption, brightness, contrast, cropZoom, offsetX, offsetY, rotation, stickers, editing])
+  }, [capturedImage, editor, editing])
 
   if (!open) return null
-
-  const peopleList = participants?.length
-    ? participants
-    : [{ id: 'local', name: myName || 'You', isMe: true }]
 
   function handleDownload() {
     const url = editedDataUrl || capturedImage
@@ -407,16 +476,19 @@ export default function SnapTogether({
   }
 
   function addSticker(emoji) {
-    setStickers((prev) => [
+    commitEditor((prev) => ({
       ...prev,
-      {
-        id: `${Date.now()}_${Math.random()}`,
-        emoji,
-        x: 20 + ((prev.length * 17) % 60),
-        y: 20 + ((prev.length * 13) % 60),
-        size: 56,
-      },
-    ])
+      stickers: [
+        ...prev.stickers,
+        {
+          id: `${Date.now()}_${Math.random()}`,
+          emoji,
+          x: 20 + ((prev.stickers.length * 17) % 60),
+          y: 20 + ((prev.stickers.length * 13) % 60),
+          size: 56,
+        },
+      ],
+    }))
   }
 
   return (
@@ -435,12 +507,11 @@ export default function SnapTogether({
               className="secondary snap-exit-btn"
               onClick={() => onEmit?.('snap-stop', { room: roomCode })}
             >
-              <X size={15} /> Exit Photo Booth
+              <X size={15} /> Close
             </button>
           </div>
         </div>
 
-        {/* Category Tabs */}
         {!editing && (
           <div className="snap-categories">
             {TEMPLATE_CATEGORIES.map((cat) => (
@@ -459,20 +530,19 @@ export default function SnapTogether({
         <div className="snap-body">
           {!editing ? (
             <>
-              {/* Live Participant Previews + Composition Preview */}
               <div className="snap-stage-grid">
                 <div className="snap-live-panel">
-                  <div className="snap-panel-label">Live Booth ({peopleList.length} {peopleList.length === 1 ? 'person' : 'people'})</div>
+                  <div className="snap-panel-label">
+                    Live Booth ({peopleList.length} {peopleList.length === 1 ? 'person' : 'people'})
+                  </div>
                   <div className={`snap-participants-grid count-${Math.min(4, peopleList.length)}`}>
                     {peopleList.map((p) => {
-                      const remoteVideo = !p.isMe
-                        ? remoteStreams?.find(
-                            (s) =>
-                              (s.participantIdentity === p.id || s.participantIdentity === p.name) &&
-                              s.kind === 'video' &&
-                              !s.isScreenShare
-                          )
-                        : null
+                      const remoteVideo = !p.isMe ? findRemoteVideoStream(p) : null
+                      const remoteCamOff =
+                        !p.isMe &&
+                        (remoteCameraStates?.[p.id] === false || remoteCameraStates?.[p.name] === false)
+                      const showRemoteVideo = Boolean(remoteVideo?.stream) && !remoteCamOff
+
                       return (
                         <div
                           key={p.id || p.name}
@@ -482,11 +552,21 @@ export default function SnapTogether({
                           className="snap-tile"
                         >
                           {p.isMe ? (
-                            <video ref={localPreviewVideoRef} autoPlay playsInline muted className="snap-tile-video mirror" />
-                          ) : remoteVideo?.mediaStream ? (
-                            <RemoteStreamVideo stream={remoteVideo.mediaStream} className="snap-tile-video" />
+                            cameraOn ? (
+                              <video ref={localPreviewVideoRef} autoPlay playsInline muted className="snap-tile-video mirror" />
+                            ) : (
+                              <div className="snap-tile-placeholder">
+                                <VideoOff size={24} />
+                                <span>Camera off</span>
+                              </div>
+                            )
+                          ) : showRemoteVideo ? (
+                            <RemoteStreamVideo stream={remoteVideo.stream} className="snap-tile-video" />
                           ) : (
-                            <div className="snap-tile-placeholder">{(p.name || 'G').slice(0, 1).toUpperCase()}</div>
+                            <div className="snap-tile-placeholder">
+                              <span>{(p.name || 'G').slice(0, 1).toUpperCase()}</span>
+                              <small>{remoteCamOff ? 'Camera off' : 'Waiting for video'}</small>
+                            </div>
                           )}
                           <span className="snap-tile-name">{p.isMe ? `${p.name} (You)` : p.name}</span>
                         </div>
@@ -498,7 +578,6 @@ export default function SnapTogether({
                     <div className="snap-countdown-badge">{countdown}</div>
                   )}
 
-                  {/* Capture Controls */}
                   <div className="snap-controls-bar">
                     <div className="snap-timer-group">
                       <Timer size={14} />
@@ -537,7 +616,7 @@ export default function SnapTogether({
                           <RotateCcw size={14} /> Retake
                         </button>
                         <button type="button" className="secondary" onClick={() => setEditing(true)}>
-                          <Edit3 size={14} /> Edit
+                          <Edit3 size={14} /> Edit Photo
                         </button>
                         <button type="button" className="snap-download-btn" onClick={handleDownload}>
                           <Download size={14} /> Download Photo
@@ -547,10 +626,9 @@ export default function SnapTogether({
                   </div>
                 </div>
 
-                {/* Composition / Captured Preview */}
                 <div className="snap-preview-panel">
                   <div className="snap-panel-label">
-                    {capturedImage ? 'Captured Preview (Private — not saved to server)' : `Template Preview: ${activeTemplate.name}`}
+                    {capturedImage ? 'Group Photo Preview (Private — not saved to server)' : `Template Preview: ${activeTemplate.name}`}
                   </div>
                   {capturedImage ? (
                     <img src={editedDataUrl || capturedImage} alt="Captured Photo Booth" className="snap-captured-img" />
@@ -574,7 +652,6 @@ export default function SnapTogether({
                 </div>
               </div>
 
-              {/* Template Selector Strip */}
               <div className="snap-templates-strip">
                 {visibleTemplates.map((tpl) => (
                   <button
@@ -601,33 +678,24 @@ export default function SnapTogether({
               </div>
             </>
           ) : (
-            /* Photo Editor View */
             <div className="snap-editor-grid">
               <div className="snap-editor-canvas-wrap">
                 <canvas ref={editorCanvasRef} className="snap-editor-canvas" />
                 <div className="snap-editor-bottom-actions">
                   <button type="button" className="secondary" onClick={() => setEditing(false)}>
-                    Back to Booth
+                    Back to Preview
                   </button>
-                  <button
-                    type="button"
-                    className="secondary"
-                    onClick={() => {
-                      setFilterId('natural')
-                      setFrameId('white')
-                      setBrightness(100)
-                      setContrast(100)
-                      setCropZoom(100)
-                      setOffsetX(0)
-                      setOffsetY(0)
-                      setRotation(0)
-                      setStickers([])
-                    }}
-                  >
-                    <RotateCcw size={14} /> Reset Edits
+                  <button type="button" className="secondary" disabled={!undoStack.length} onClick={handleUndo}>
+                    <Undo2 size={14} /> Undo
+                  </button>
+                  <button type="button" className="secondary" disabled={!redoStack.length} onClick={handleRedo}>
+                    <Redo2 size={14} /> Redo
+                  </button>
+                  <button type="button" className="secondary" onClick={handleResetEditor}>
+                    <RotateCcw size={14} /> Reset
                   </button>
                   <button type="button" className="snap-download-btn" onClick={handleDownload}>
-                    <Download size={14} /> Download Photo
+                    <Download size={14} /> Save / Download
                   </button>
                 </div>
               </div>
@@ -640,8 +708,8 @@ export default function SnapTogether({
                       <button
                         key={f.id}
                         type="button"
-                        className={`snap-chip ${filterId === f.id ? 'active' : ''}`}
-                        onClick={() => setFilterId(f.id)}
+                        className={`snap-chip ${editor.filterId === f.id ? 'active' : ''}`}
+                        onClick={() => commitEditor({ filterId: f.id })}
                       >
                         {f.label}
                       </button>
@@ -656,8 +724,8 @@ export default function SnapTogether({
                       <button
                         key={fr.id}
                         type="button"
-                        className={`snap-chip ${frameId === fr.id ? 'active' : ''}`}
-                        onClick={() => setFrameId(fr.id)}
+                        className={`snap-chip ${editor.frameId === fr.id ? 'active' : ''}`}
+                        onClick={() => commitEditor({ frameId: fr.id })}
                       >
                         {fr.label}
                       </button>
@@ -678,9 +746,9 @@ export default function SnapTogether({
                         ))}
                       </div>
                     ))}
-                    {stickers.length > 0 && (
-                      <button type="button" className="secondary" onClick={() => setStickers([])}>
-                        Clear Stickers ({stickers.length})
+                    {editor.stickers.length > 0 && (
+                      <button type="button" className="secondary" onClick={() => commitEditor({ stickers: [] })}>
+                        Clear Stickers ({editor.stickers.length})
                       </button>
                     )}
                   </div>
@@ -690,8 +758,8 @@ export default function SnapTogether({
                   <h4>Caption</h4>
                   <input
                     type="text"
-                    value={caption}
-                    onChange={(e) => setCaption(e.target.value)}
+                    value={editor.caption}
+                    onChange={(e) => commitEditor({ caption: e.target.value })}
                     placeholder="Add a photo caption..."
                     maxLength={60}
                   />
@@ -700,31 +768,61 @@ export default function SnapTogether({
                 <div className="snap-tool-section">
                   <h4>Adjustments, Crop & Rotate</h4>
                   <label className="snap-slider-row">
-                    <span>Brightness ({brightness}%)</span>
-                    <input type="range" min="60" max="150" value={brightness} onChange={(e) => setBrightness(Number(e.target.value))} />
+                    <span>Brightness ({editor.brightness}%)</span>
+                    <input
+                      type="range"
+                      min="60"
+                      max="150"
+                      value={editor.brightness}
+                      onChange={(e) => commitEditor({ brightness: Number(e.target.value) })}
+                    />
                   </label>
                   <label className="snap-slider-row">
-                    <span>Contrast ({contrast}%)</span>
-                    <input type="range" min="60" max="160" value={contrast} onChange={(e) => setContrast(Number(e.target.value))} />
+                    <span>Contrast ({editor.contrast}%)</span>
+                    <input
+                      type="range"
+                      min="60"
+                      max="160"
+                      value={editor.contrast}
+                      onChange={(e) => commitEditor({ contrast: Number(e.target.value) })}
+                    />
                   </label>
                   <label className="snap-slider-row">
-                    <span>Crop / Zoom ({cropZoom}%)</span>
-                    <input type="range" min="100" max="180" value={cropZoom} onChange={(e) => setCropZoom(Number(e.target.value))} />
+                    <span>Crop / Zoom ({editor.cropZoom}%)</span>
+                    <input
+                      type="range"
+                      min="100"
+                      max="180"
+                      value={editor.cropZoom}
+                      onChange={(e) => commitEditor({ cropZoom: Number(e.target.value) })}
+                    />
                   </label>
                   <label className="snap-slider-row">
-                    <span>Reposition X ({offsetX}px)</span>
-                    <input type="range" min="-150" max="150" value={offsetX} onChange={(e) => setOffsetX(Number(e.target.value))} />
+                    <span>Reposition X ({editor.offsetX}px)</span>
+                    <input
+                      type="range"
+                      min="-150"
+                      max="150"
+                      value={editor.offsetX}
+                      onChange={(e) => commitEditor({ offsetX: Number(e.target.value) })}
+                    />
                   </label>
                   <label className="snap-slider-row">
-                    <span>Reposition Y ({offsetY}px)</span>
-                    <input type="range" min="-150" max="150" value={offsetY} onChange={(e) => setOffsetY(Number(e.target.value))} />
+                    <span>Reposition Y ({editor.offsetY}px)</span>
+                    <input
+                      type="range"
+                      min="-150"
+                      max="150"
+                      value={editor.offsetY}
+                      onChange={(e) => commitEditor({ offsetY: Number(e.target.value) })}
+                    />
                   </label>
                   <div className="snap-rotate-row">
-                    <button type="button" className="secondary" onClick={() => setRotation((r) => r - 90)}>
+                    <button type="button" className="secondary" onClick={() => commitEditor((p) => ({ ...p, rotation: p.rotation - 90 }))}>
                       <RotateCcw size={13} /> -90°
                     </button>
-                    <span>Rotate: {rotation}°</span>
-                    <button type="button" className="secondary" onClick={() => setRotation((r) => r + 90)}>
+                    <span>Rotate: {editor.rotation}°</span>
+                    <button type="button" className="secondary" onClick={() => commitEditor((p) => ({ ...p, rotation: p.rotation + 90 }))}>
                       <RotateCw size={13} /> +90°
                     </button>
                   </div>

@@ -2586,10 +2586,20 @@ export default function App() {
       open={snapOpen}
       roomCode={roomCode}
       myName={name}
-      participants={participants.map((p) => ({
-        ...p,
-        isMe: p.id === socketRef.current?.id || p.name === name,
-      }))}
+      myId={socketRef.current?.id}
+      cameraOn={cameraOn}
+      remoteCameraStates={remoteCameraStates}
+      participants={Array.from(
+        new Map(
+          (participants.length ? participants : [{ id: socketRef.current?.id || 'local', name: name || 'You' }]).map((p) => [
+            p.id,
+            {
+              ...p,
+              isMe: socketRef.current?.id ? p.id === socketRef.current.id : p.id === 'local',
+            },
+          ])
+        ).values()
+      )}
       remoteStreams={remoteStreams}
       localVideoRef={videoRef}
       localStream={streamRef.current}
