@@ -7,10 +7,18 @@ import {
   FilesetResolver
 } from '@mediapipe/tasks-vision'
 import { getBackendUrl } from './config'
-import { Copy, Send, Sparkles, MessageCircle, Mic, MicOff, Plus, LogIn, ShieldCheck, Smile, Users, Video, VideoOff, MoreVertical, Check, Palette, Layers, Crown, UserMinus, Globe, Tv, Music, Gamepad2, Shield, Hand, Maximize2, Minimize2, ArrowLeft } from 'lucide-react'
+import { Copy, Send, Sparkles, MessageCircle, Mic, MicOff, Plus, LogIn, ShieldCheck, Smile, Users, Video, VideoOff, MoreVertical, Check, Palette, Layers, Crown, UserMinus, Globe, Tv, Music, Gamepad2, Shield, Hand, Maximize2, Minimize2, ArrowLeft, Camera } from 'lucide-react'
 import { BACKGROUND_OPTIONS, AVATAR_BACKGROUND_OPTIONS, FILTER_OPTIONS, createCameraEffectProcessor } from './cameraEffects.js'
 import { WEBSITE_THEMES, getSavedTheme, applyWebsiteTheme } from './themes.js'
 import TogetherSpace from './TogetherSpace.jsx'
+import SnapTogether from './SnapTogether.jsx'
+
+const SCUBA_MESSAGES = [
+  '🐱 Sending our little diver to establish connection...',
+  'Checking underwater Wi-Fi. Please wait!',
+  '🐱 The cat is diving into your room...',
+  'Almost there! Our underwater engineer is working.',
+]
 
 // Socket.IO signaling server URL resolved safely for local dev vs production
 const SERVER = getBackendUrl()
@@ -224,10 +232,14 @@ export default function App() {
   const [togetherOpen, setTogetherOpen] = useState(false)
   const [togetherFullscreen, setTogetherFullscreen] = useState(false)
   const [togetherState, setTogetherState] = useState(null)
+  const [snapState, setSnapState] = useState(null)
+  const [snapOpen, setSnapOpen] = useState(false)
+  const [scubaLoading, setScubaLoading] = useState(false)
+  const [scubaMsgIdx, setScubaMsgIdx] = useState(0)
+  const [scubaVideoFailed, setScubaVideoFailed] = useState(false)
   const [gameState, setGameState] = useState(null)
   const [gameError, setGameError] = useState('')
   const [returnHint, setReturnHint] = useState('')
-  const [modeSwitchWarn, setModeSwitchWarn] = useState('')
   const [isPortraitMobile, setIsPortraitMobile] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth <= 900 && window.innerHeight > window.innerWidth : false
   )
@@ -266,7 +278,10 @@ export default function App() {
   const themeMenuRef = useRef(null)
   const togetherRootRef = useRef(null)
   const prevTogetherActiveRef = useRef(false)
-  const modeSwitchTimerRef = useRef(null)
+  const scubaMinDoneRef = useRef(false)
+  const scubaJoinedRef = useRef(false)
+  const scubaTimerRef = useRef(null)
+  const scubaMsgTimerRef = useRef(null)
   const userToggledCameraOffRef = useRef(false)
   const videoRef = useRef(null)
   const chatRef = useRef(null)
@@ -345,6 +360,24 @@ export default function App() {
 
   // === ENTER ROOM ===
 
+  function clearScubaTimers() {
+    if (scubaTimerRef.current) {
+      clearTimeout(scubaTimerRef.current)
+      scubaTimerRef.current = null
+    }
+    if (scubaMsgTimerRef.current) {
+      clearInterval(scubaMsgTimerRef.current)
+      scubaMsgTimerRef.current = null
+    }
+  }
+
+  function finishScubaIfReady() {
+    if (scubaMinDoneRef.current && scubaJoinedRef.current) {
+      clearScubaTimers()
+      setScubaLoading(false)
+    }
+  }
+
   async function enterRoom(code, options = {}) {
     const clean = (code || '').trim().toUpperCase() || makeRoomCode()
     const effectiveName = (options.name ?? nameRef.current ?? name ?? 'Guest').trim().slice(0, 24) || 'Guest'
@@ -355,6 +388,24 @@ export default function App() {
     setScreen('room')
     setConnectionState('connecting')
     setStatus('Connecting to backend…')
+
+    clearScubaTimers()
+    if (options.showScubaLoader) {
+      scubaMinDoneRef.current = false
+      scubaJoinedRef.current = false
+      setScubaVideoFailed(false)
+      setScubaMsgIdx(0)
+      setScubaLoading(true)
+      scubaMsgTimerRef.current = setInterval(() => {
+        setScubaMsgIdx((idx) => (idx + 1) % SCUBA_MESSAGES.length)
+      }, 1500)
+      scubaTimerRef.current = setTimeout(() => {
+        scubaMinDoneRef.current = true
+        finishScubaIfReady()
+      }, 4500)
+    } else {
+      setScubaLoading(false)
+    }
 
     // Restore chat history for this room if reloading
     if (options.restoreChat) {
@@ -419,6 +470,8 @@ export default function App() {
     socket.on('connect_error', (err) => {
       setConnectionState('error')
       setStatus(`Backend unavailable (${err?.message || 'connection failed'}) — retrying…`)
+      clearScubaTimers()
+      setScubaLoading(false)
     })
 
     socket.on('disconnect', (reason) => {
@@ -453,6 +506,8 @@ export default function App() {
       setConnectionState('connected')
       setStatus(isConnected ? 'LiveKit connected' : 'Joined room')
       sendAvatarState()
+      scubaJoinedRef.current = true
+      finishScubaIfReady()
     })
 
     // --- User joined ---
@@ -559,6 +614,30 @@ export default function App() {
       }
     })
 
+    socket.on('snap-state', (state) => {
+      setSnapState(state)
+      if (state?.active) {
+        setSnapOpen(true)
+      } else if (state && state.active === false && !state.pendingRequest) {
+        setSnapOpen(false)
+      }
+    })
+
+    socket.on('snap-denied', ({ by }) => {
+      setMessages((prev) => [
+        ...prev,
+        { id: makeMessageId(), system: true, text: `${by} declined the SnapTogether Photo Booth request.` },
+      ])
+    })
+
+    socket.on('snap-capture-trigger', (detail) => {
+      window.dispatchEvent(new CustomEvent('faceplay-snap-capture', { detail }))
+    })
+
+    socket.on('snap-retake-trigger', (detail) => {
+      window.dispatchEvent(new CustomEvent('faceplay-snap-retake', { detail }))
+    })
+
     socket.on('together-denied', (payload) => {
       setStatus(`${payload?.by || 'A participant'} declined the Together Space request.`)
     })
@@ -640,15 +719,14 @@ export default function App() {
         document.exitFullscreen?.().catch?.(() => {})
       }
       setTogetherState(null)
+      setSnapState(null)
+      setSnapOpen(false)
+      clearScubaTimers()
+      setScubaLoading(false)
       setGameState(null)
       setGameError('')
       setReturnHint('')
-      setModeSwitchWarn('')
       prevTogetherActiveRef.current = false
-      if (modeSwitchTimerRef.current) {
-        clearTimeout(modeSwitchTimerRef.current)
-        modeSwitchTimerRef.current = null
-      }
       setThemeMenuOpen(false)
       stopScreenShare?.().catch?.(() => {})
 
@@ -888,16 +966,6 @@ export default function App() {
   }
 
   function chooseMode(m) {
-    if (togetherOpen && m !== displayMode) {
-      const msg =
-        displayMode === 'face'
-          ? '📷 Want to switch to Living Avatar? Exit Together Space first, then change your mode!'
-          : '✨ Want to switch to Live Camera? Exit Together Space first, then change your mode!'
-      setModeSwitchWarn(msg)
-      if (modeSwitchTimerRef.current) clearTimeout(modeSwitchTimerRef.current)
-      modeSwitchTimerRef.current = setTimeout(() => setModeSwitchWarn(''), 4200)
-      return
-    }
     modeRef.current = m
     setDisplayMode(m)
     sendAvatarState({ mode: m })
@@ -1741,8 +1809,8 @@ export default function App() {
             </div>
           )}
           <label>Your display name</label><input value={name} onChange={e=>setName(e.target.value)} maxLength={24} placeholder="Enter your name"/>
-          <button className="primary" onClick={()=>enterRoom(makeRoomCode())}><Plus size={18}/> Create a private room</button>
-          <div className="join-row"><input value={roomCode} onChange={e=>setRoomCode(e.target.value)} placeholder="Enter room code"/><button className="secondary" onClick={()=>enterRoom(roomCode)}><LogIn size={17}/> Join</button></div>
+          <button className="primary" onClick={()=>enterRoom(makeRoomCode(), { showScubaLoader: true })}><Plus size={18}/> Create a private room</button>
+          <div className="join-row"><input value={roomCode} onChange={e=>setRoomCode(e.target.value)} placeholder="Enter room code"/><button className="secondary" onClick={()=>enterRoom(roomCode, { showScubaLoader: true })}><LogIn size={17}/> Join</button></div>
           <small>Anyone with your room code can request to join. Share it only with people you trust.</small>
         </div>
       </div>
@@ -1845,10 +1913,38 @@ export default function App() {
           )}
         </div>
       )}
-      {modeSwitchWarn && (
-        <div className="ts-global-banner ts-inner-banner" role="alert">
-          <span>{modeSwitchWarn}</span>
-          <button type="button" className="secondary" onClick={() => setModeSwitchWarn('')}>OK</button>
+      {snapState?.pendingRequest && (
+        <div className="ts-global-banner ts-inner-banner" role="status">
+          <span>
+            <b>{snapState.pendingRequest.requesterName}</b> wants to open <b>SnapTogether</b> (Photo Booth). Everyone must approve.
+          </span>
+          {snapState.pendingRequest.approversNeeded?.includes(socketRef.current?.id) &&
+            !snapState.pendingRequest.approvals?.[socketRef.current?.id] && (
+            <div className="ts-banner-btns">
+              <button
+                type="button"
+                className="primary"
+                onClick={() => socketRef.current?.emit('snap-respond', {
+                  room: roomCode,
+                  requestId: snapState.pendingRequest.id,
+                  allow: true,
+                })}
+              >
+                Allow
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => socketRef.current?.emit('snap-respond', {
+                  room: roomCode,
+                  requestId: snapState.pendingRequest.id,
+                  allow: false,
+                })}
+              >
+                Deny
+              </button>
+            </div>
+          )}
         </div>
       )}
       {togetherOpen && isPortraitMobile && !bypassRotatePrompt && (
@@ -1933,7 +2029,7 @@ export default function App() {
           )}
         </div>
         <label className="fx-toggle"><input type="checkbox" checked={effectsOn} onChange={e=>setEffectsOn(e.target.checked)}/> Shared effects</label>
-        <label className="sens" onClick={() => showFunTip('sens')}>Sensitivity <input type="range" min="0.6" max="1.6" step="0.1" value={sensitivity} onChange={() => showFunTip('sens')}/>{funTip === 'sens' && <div className="fun-tip fun-tip-sens" role="status" onClick={(e) => { e.stopPropagation(); setFunTip(null) }}>🎚️ Nice try! This sensitivity slider is currently running on pure decoration.</div>}</label>
+        <label className="sens" onClick={() => showFunTip('sens')}>Sensitivity <input type="range" min="0.6" max="1.6" step="0.1" value={sensitivity} onChange={() => showFunTip('sens')}/>{funTip === 'sens' && <div className="fun-tip fun-tip-sens" role="status" onClick={(e) => { e.stopPropagation(); setFunTip(null) }}> 😋Hehee!! This sensitivity slider is currently running on pure decoration.</div>}</label>
         <button
           type="button"
           className={`together-btn ${togetherOpen ? 'active' : ''}`}
@@ -1960,6 +2056,20 @@ export default function App() {
           }}
         >
           <Layers size={14} /> Together Space
+        </button>
+        <button
+          type="button"
+          className={`snap-btn fp-glow-btn ${snapOpen ? 'active' : ''}`}
+          title="Capture the moment together!"
+          onClick={() => {
+            if (snapState?.active) {
+              setSnapOpen(true)
+            } else {
+              socketRef.current?.emit('snap-request', { room: roomCode })
+            }
+          }}
+        >
+          <Camera size={14} /> SnapTogether
         </button>
       </div>
       <div className={`stage-workspace ${togetherOpen ? 'together-active' : ''}`}>
@@ -2472,5 +2582,49 @@ export default function App() {
       )}
     </aside>
     </div>
+    <SnapTogether
+      open={snapOpen}
+      roomCode={roomCode}
+      myName={name}
+      participants={participants.map((p) => ({
+        ...p,
+        isMe: p.id === socketRef.current?.id || p.name === name,
+      }))}
+      remoteStreams={remoteStreams}
+      localVideoRef={videoRef}
+      localStream={streamRef.current}
+      displayMode={displayMode}
+      snapState={snapState}
+      onEmit={(event, payload) => socketRef.current?.emit(event, payload)}
+      onClose={() => setSnapOpen(false)}
+    />
+    {scubaLoading && (
+      <div className="scuba-loader-overlay" role="dialog" aria-label="Entering room">
+        <div className="scuba-loader-card">
+          <div className="scuba-media-box">
+            {!scubaVideoFailed ? (
+              <video
+                src="/assets/scuba-cat.mp4"
+                autoPlay
+                loop
+                muted
+                playsInline
+                className="scuba-video"
+                onError={() => setScubaVideoFailed(true)}
+              />
+            ) : (
+              <div className="scuba-fallback-stage" aria-hidden="true">
+                <div className="scuba-bubble b1" />
+                <div className="scuba-bubble b2" />
+                <div className="scuba-bubble b3" />
+                <div className="scuba-cat-diver">🤿🐱</div>
+              </div>
+            )}
+          </div>
+          <div className="scuba-loader-title">Preparing your FacePlay room…</div>
+          <p className="scuba-loader-msg">{SCUBA_MESSAGES[scubaMsgIdx]}</p>
+        </div>
+      </div>
+    )}
   </main>
 }

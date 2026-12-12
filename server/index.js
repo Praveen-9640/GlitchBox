@@ -104,6 +104,8 @@ const rooms = new Map()
 const roomOwners = new Map()
 const roomTogether = new Map()
 const roomTogetherTimers = new Map()
+const roomSnap = new Map()
+const roomSnapTimers = new Map()
 const roomGames = new Map()
 const roomGameHistory = new Map()
 
@@ -112,6 +114,27 @@ function clearTogetherTimer(room) {
   if (t) {
     clearTimeout(t)
     roomTogetherTimers.delete(room)
+  }
+}
+
+function clearSnapTimer(room) {
+  const t = roomSnapTimers.get(room)
+  if (t) {
+    clearTimeout(t)
+    roomSnapTimers.delete(room)
+  }
+}
+
+function getDefaultSnapState() {
+  return {
+    active: false,
+    hostId: null,
+    hostName: '',
+    templateId: 'classic-4-strip',
+    timerSec: 3,
+    pendingRequest: null,
+    captureSeq: 0,
+    lastNotice: '',
   }
 }
 
@@ -220,6 +243,9 @@ io.on('connection', (socket) => {
 
     if (roomTogether.has(room)) {
       socket.emit('together-state', roomTogether.get(room))
+    }
+    if (roomSnap.has(room)) {
+      socket.emit('snap-state', roomSnap.get(room))
     }
     if (roomGames.has(room)) {
       socket.emit('game-state', serializeGame(roomGames.get(room), room))
@@ -501,6 +527,164 @@ io.on('connection', (socket) => {
     io.to(room).emit('together-state', next)
   })
 
+  // === SNAPTOGETHER (PHOTO BOOTH) ===
+  socket.on('snap-request', (data) => {
+    const room = socket.data.room
+    if (!room || data?.room !== room) return
+    const members = rooms.get(room)
+    const otherIds = members ? [...members.keys()].filter((id) => id !== socket.id) : []
+    const current = roomSnap.get(room) || getDefaultSnapState()
+
+    if (otherIds.length === 0) {
+      clearSnapTimer(room)
+      const next = {
+        ...current,
+        active: true,
+        hostId: socket.id,
+        hostName: socket.data.name,
+        pendingRequest: null,
+        lastNotice: `${socket.data.name} opened SnapTogether.`,
+      }
+      roomSnap.set(room, next)
+      io.to(room).emit('snap-state', next)
+      return
+    }
+
+    clearSnapTimer(room)
+    const req = {
+      id: `${socket.id}_${Date.now()}`,
+      requesterId: socket.id,
+      requesterName: socket.data.name,
+      approversNeeded: otherIds,
+      approvals: {},
+      expiresAt: Date.now() + 30000,
+    }
+    const next = {
+      ...current,
+      pendingRequest: req,
+      lastNotice: `${socket.data.name} wants to open SnapTogether (Photo Booth). Waiting for everyone's approval…`,
+    }
+    roomSnap.set(room, next)
+    io.to(room).emit('snap-state', next)
+
+    const timer = setTimeout(() => {
+      const latest = roomSnap.get(room)
+      if (latest?.pendingRequest?.id === req.id) {
+        const cancelled = {
+          ...latest,
+          pendingRequest: null,
+          lastNotice: `SnapTogether request by ${req.requesterName} timed out (everyone must respond).`,
+        }
+        roomSnap.set(room, cancelled)
+        io.to(room).emit('snap-state', cancelled)
+      }
+      roomSnapTimers.delete(room)
+    }, 30000)
+    roomSnapTimers.set(room, timer)
+  })
+
+  socket.on('snap-respond', (data) => {
+    const room = socket.data.room
+    if (!room || data?.room !== room) return
+    const current = roomSnap.get(room)
+    const req = current?.pendingRequest
+    if (!req || !req.approversNeeded.includes(socket.id)) return
+    if (data.requestId && data.requestId !== req.id) return
+
+    if (!data.allow) {
+      clearSnapTimer(room)
+      const cancelled = {
+        ...current,
+        pendingRequest: null,
+        lastNotice: `${socket.data.name} declined ${req.requesterName}'s SnapTogether request.`,
+      }
+      roomSnap.set(room, cancelled)
+      io.to(room).emit('snap-state', cancelled)
+      io.to(req.requesterId).emit('snap-denied', { by: socket.data.name })
+      return
+    }
+
+    req.approvals[socket.id] = true
+    const allApproved = req.approversNeeded.every((id) => req.approvals[id] === true)
+    if (allApproved) {
+      clearSnapTimer(room)
+      const approved = {
+        ...current,
+        active: true,
+        hostId: req.requesterId,
+        hostName: req.requesterName,
+        pendingRequest: null,
+        lastNotice: `Everyone approved! ${req.requesterName} opened SnapTogether.`,
+      }
+      roomSnap.set(room, approved)
+      io.to(room).emit('snap-state', approved)
+    } else {
+      roomSnap.set(room, { ...current, pendingRequest: { ...req } })
+      io.to(room).emit('snap-state', roomSnap.get(room))
+    }
+  })
+
+  socket.on('snap-update', (data) => {
+    const room = socket.data.room
+    if (!room || data?.room !== room) return
+    const current = roomSnap.get(room)
+    if (!current?.active) return
+    const next = {
+      ...current,
+      templateId: typeof data.templateId === 'string' && data.templateId.length <= 48 ? data.templateId : current.templateId,
+      timerSec: [0, 3, 5].includes(Number(data.timerSec)) ? Number(data.timerSec) : current.timerSec,
+    }
+    roomSnap.set(room, next)
+    io.to(room).emit('snap-state', next)
+  })
+
+  socket.on('snap-capture', (data) => {
+    const room = socket.data.room
+    if (!room || data?.room !== room) return
+    const current = roomSnap.get(room)
+    if (!current?.active) return
+    const timerSec = [0, 3, 5].includes(Number(data.timerSec)) ? Number(data.timerSec) : (current.timerSec ?? 3)
+    const seq = (current.captureSeq || 0) + 1
+    const next = {
+      ...current,
+      captureSeq: seq,
+      timerSec,
+      lastNotice: `${socket.data.name} triggered a synchronized photo capture!`,
+    }
+    roomSnap.set(room, next)
+    io.to(room).emit('snap-state', next)
+    io.to(room).emit('snap-capture-trigger', {
+      seq,
+      timerSec,
+      captureAt: Date.now() + timerSec * 1000,
+      initiatorName: socket.data.name,
+      templateId: current.templateId,
+    })
+  })
+
+  socket.on('snap-retake', (data) => {
+    const room = socket.data.room
+    if (!room || data?.room !== room) return
+    const current = roomSnap.get(room)
+    if (!current?.active) return
+    io.to(room).emit('snap-retake-trigger', { by: socket.data.name })
+  })
+
+  socket.on('snap-stop', (data) => {
+    const room = socket.data.room
+    if (!room || data?.room !== room) return
+    clearSnapTimer(room)
+    const current = roomSnap.get(room) || getDefaultSnapState()
+    const next = {
+      ...current,
+      active: false,
+      pendingRequest: null,
+      lastNotice: `${socket.data.name} closed SnapTogether.`,
+    }
+    roomSnap.set(room, next)
+    io.to(room).emit('snap-state', next)
+  })
+
   // === MULTIPLAYER GAMES ===
   socket.on('game-join', (data) => {
     const room = socket.data.room
@@ -761,6 +945,14 @@ io.on('connection', (socket) => {
           roomTogether.set(room, updated)
           io.to(room).emit('together-state', updated)
         }
+        const snap = roomSnap.get(room)
+        if (snap && snap.hostId === socket.id) {
+          const nextOwnerId = roomOwners.get(room)
+          const nextOwnerName = rooms.get(room).get(nextOwnerId) || 'Owner'
+          const updatedSnap = { ...snap, hostId: nextOwnerId, hostName: nextOwnerName }
+          roomSnap.set(room, updatedSnap)
+          io.to(room).emit('snap-state', updatedSnap)
+        }
         socket.to(room).emit('user-left', {
           id: socket.id,
           name,
@@ -770,10 +962,12 @@ io.on('connection', (socket) => {
 
       if (rooms.get(room).size === 0) {
         clearTogetherTimer(room)
+        clearSnapTimer(room)
         clearGameTimer(room)
         roomGames.delete(room)
         roomGameHistory.delete(room)
         roomTogether.delete(room)
+        roomSnap.delete(room)
         roomOwners.delete(room)
         rooms.delete(room)
       }
