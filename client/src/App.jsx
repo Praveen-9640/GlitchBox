@@ -14,10 +14,10 @@ import TogetherSpace from './TogetherSpace.jsx'
 import SnapTogether from './SnapTogether.jsx'
 
 const SCUBA_MESSAGES = [
-  '🐱 Sending our little diver to establish connection...',
-  'Checking underwater Wi-Fi. Please wait!',
-  '🐱 The cat is diving into your room...',
-  'Almost there! Our underwater engineer is working.',
+  "🐱 Diving into your friend's room...",
+  'Checking underwater Wi-Fi...',
+  'Your friends are waiting. The cat is almost there!',
+  "Establishing connection... please don't disturb the diver.",
 ]
 
 // Socket.IO signaling server URL resolved safely for local dev vs production
@@ -237,6 +237,10 @@ export default function App() {
   const [scubaLoading, setScubaLoading] = useState(false)
   const [scubaMsgIdx, setScubaMsgIdx] = useState(0)
   const [scubaVideoFailed, setScubaVideoFailed] = useState(false)
+  const [scubaError, setScubaError] = useState('')
+  const [pendingLinkRoom, setPendingLinkRoom] = useState('')
+  const [linkNameInput, setLinkNameInput] = useState('')
+  const [linkNameError, setLinkNameError] = useState('')
   const [gameState, setGameState] = useState(null)
   const [gameError, setGameError] = useState('')
   const [returnHint, setReturnHint] = useState('')
@@ -280,6 +284,7 @@ export default function App() {
   const prevTogetherActiveRef = useRef(false)
   const scubaMinDoneRef = useRef(false)
   const scubaJoinedRef = useRef(false)
+  const scubaActiveRef = useRef(false)
   const scubaTimerRef = useRef(null)
   const scubaMsgTimerRef = useRef(null)
   const userToggledCameraOffRef = useRef(false)
@@ -374,6 +379,8 @@ export default function App() {
   function finishScubaIfReady() {
     if (scubaMinDoneRef.current && scubaJoinedRef.current) {
       clearScubaTimers()
+      scubaActiveRef.current = false
+      setScubaError('')
       setScubaLoading(false)
     }
   }
@@ -382,6 +389,8 @@ export default function App() {
     const clean = (code || '').trim().toUpperCase() || makeRoomCode()
     const effectiveName = (options.name ?? nameRef.current ?? name ?? 'Guest').trim().slice(0, 24) || 'Guest'
     nameRef.current = effectiveName
+    setName(effectiveName)
+    writeSession('faceplay_name', effectiveName)
     roomRef.current = clean
     setRouteError(null)
     setRoomCode(clean)
@@ -393,7 +402,9 @@ export default function App() {
     if (options.showScubaLoader) {
       scubaMinDoneRef.current = false
       scubaJoinedRef.current = false
+      scubaActiveRef.current = true
       setScubaVideoFailed(false)
+      setScubaError('')
       setScubaMsgIdx(0)
       setScubaLoading(true)
       scubaMsgTimerRef.current = setInterval(() => {
@@ -404,6 +415,8 @@ export default function App() {
         finishScubaIfReady()
       }, 4500)
     } else {
+      scubaActiveRef.current = false
+      setScubaError('')
       setScubaLoading(false)
     }
 
@@ -470,8 +483,9 @@ export default function App() {
     socket.on('connect_error', (err) => {
       setConnectionState('error')
       setStatus(`Backend unavailable (${err?.message || 'connection failed'}) — retrying…`)
-      clearScubaTimers()
-      setScubaLoading(false)
+      if (scubaActiveRef.current) {
+        setScubaError(`Could not connect to server (${err?.message || 'connection failed'}).`)
+      }
     })
 
     socket.on('disconnect', (reason) => {
@@ -722,6 +736,8 @@ export default function App() {
       setSnapState(null)
       setSnapOpen(false)
       clearScubaTimers()
+      scubaActiveRef.current = false
+      setScubaError('')
       setScubaLoading(false)
       setGameState(null)
       setGameError('')
@@ -783,11 +799,21 @@ export default function App() {
     const syncFromUrl = () => {
       const parsed = parseRoomFromPath(window.location.pathname)
       if (parsed.type === 'room') {
-        enterRoom(parsed.code, {
-          replaceUrl: true,
-          restoreChat: true,
-          name: readSession('faceplay_name', 'Guest')
-        })
+        const savedName = readSession('faceplay_name', '').trim()
+        const savedRoom = readSession('faceplay_room', '').trim()
+        if (savedName && savedName !== 'Guest' && savedRoom === parsed.code) {
+          enterRoom(parsed.code, {
+            replaceUrl: true,
+            restoreChat: true,
+            name: savedName,
+          })
+        } else {
+          setPendingLinkRoom(parsed.code)
+          setRoomCode(parsed.code)
+          setLinkNameInput(savedName && savedName !== 'Guest' ? savedName : '')
+          setLinkNameError('')
+          setScreen('join-prompt')
+        }
       } else if (parsed.type === 'invalid') {
         setRouteError('Invalid room link. Please create a new room or enter a valid room code.')
         setScreen('home')
@@ -1827,6 +1853,67 @@ export default function App() {
     <footer>FACEPLAY · A little more human, a little more fun.</footer>
   </main>
 
+  if (screen === 'join-prompt') {
+    const submitLinkJoin = (e) => {
+      e?.preventDefault?.()
+      const trimmed = linkNameInput.trim().slice(0, 24)
+      if (!trimmed) {
+        setLinkNameError('Please enter your display name before joining.')
+        return
+      }
+      setLinkNameError('')
+      setName(trimmed)
+      nameRef.current = trimmed
+      writeSession('faceplay_name', trimmed)
+      enterRoom(pendingLinkRoom || roomCode, {
+        replaceUrl: true,
+        name: trimmed,
+        showScubaLoader: true,
+      })
+    }
+    return (
+      <main className="landing join-prompt-shell">
+        <nav className="nav">
+          <div className="brand"><span className="brand-icon"><Sparkles size={19}/></span> faceplay</div>
+          <span className="nav-note">Room {pendingLinkRoom || roomCode}</span>
+        </nav>
+        <section className="join-prompt-wrap">
+          <form className="entry-card join-prompt-card" onSubmit={submitLinkJoin}>
+            <div className="eyebrow"><span className="pulse"/> Room {pendingLinkRoom || roomCode}</div>
+            <h2 className="join-prompt-title">Your friends are waiting! 👀</h2>
+            <p className="join-prompt-desc">Before entering, tell everyone what to call you.</p>
+            <label htmlFor="link-join-name">Your display name</label>
+            <input
+              id="link-join-name"
+              value={linkNameInput}
+              onChange={(e) => {
+                setLinkNameInput(e.target.value)
+                if (linkNameError) setLinkNameError('')
+              }}
+              maxLength={24}
+              autoFocus
+              placeholder="Enter your name..."
+            />
+            {linkNameError && <div className="chat-error-state">{linkNameError}</div>}
+            <button type="submit" className="primary">
+              <LogIn size={17}/> Join Room
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => {
+                setScreen('home')
+                if (window.location.pathname !== '/') window.history.replaceState({}, '', '/')
+              }}
+            >
+              Back to Home
+            </button>
+          </form>
+        </section>
+      </main>
+    )
+  }
+
   return <main className="room-shell">
     <header className="room-header">
       <div className="brand"><span className="brand-icon"><Sparkles size={18}/></span> faceplay</div>
@@ -2631,8 +2718,42 @@ export default function App() {
               </div>
             )}
           </div>
-          <div className="scuba-loader-title">Preparing your FacePlay room…</div>
-          <p className="scuba-loader-msg">{SCUBA_MESSAGES[scubaMsgIdx]}</p>
+          <div className="scuba-loader-title">
+            {scubaError ? 'Connection Issue' : 'Preparing your FacePlay room…'}
+          </div>
+          <p className="scuba-loader-msg">
+            {scubaError || SCUBA_MESSAGES[scubaMsgIdx]}
+          </p>
+          {scubaError && (
+            <div className="scuba-error-actions">
+              <button
+                type="button"
+                className="primary"
+                onClick={() =>
+                  enterRoom(roomCode, {
+                    replaceUrl: true,
+                    name: nameRef.current || name,
+                    showScubaLoader: true,
+                  })
+                }
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => {
+                  clearScubaTimers()
+                  scubaActiveRef.current = false
+                  setScubaError('')
+                  setScubaLoading(false)
+                  leaveRoom()
+                }}
+              >
+                Back to Home
+              </button>
+            </div>
+          )}
         </div>
       </div>
     )}

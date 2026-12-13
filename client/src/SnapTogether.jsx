@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Camera, Download, Edit3, Redo2, RotateCcw, RotateCw, Sparkles, Timer, Undo2, VideoOff, X } from 'lucide-react'
+import { Camera, Download, Edit3, Redo2, RotateCcw, RotateCw, Sparkles, Timer, Trash2, Undo2, VideoOff, X } from 'lucide-react'
 
 const TEMPLATE_CATEGORIES = ['All', 'Classic Strips', 'Studio', 'Filter Booths', 'Special Formats']
 
 const TEMPLATES = [
   {
     id: 'classic-4-strip',
-    name: 'Classic 4-Photo Strip',
+    name: '4-Photo Classic Strip',
     category: 'Classic Strips',
     badge: 'CLASSIC',
     slots: 4,
@@ -16,21 +16,10 @@ const TEMPLATES = [
     accent: '#18181b',
   },
   {
-    id: 'two-person-strip',
-    name: 'Two-Person Photo Strip',
-    category: 'Classic Strips',
-    badge: 'DUO',
-    slots: 2,
-    cols: 2,
-    aspect: '4 × 3 in',
-    bg: '#fdf2f8',
-    accent: '#be185d',
-  },
-  {
     id: 'four-photo-grid',
-    name: 'Four-Photo Grid',
+    name: '2×2 Grid',
     category: 'Studio',
-    badge: 'NEW LAYOUT',
+    badge: '2×2 GRID',
     slots: 4,
     cols: 2,
     aspect: '6 × 4 in',
@@ -38,10 +27,44 @@ const TEMPLATES = [
     accent: '#db2777',
   },
   {
+    id: 'vertical-1x3',
+    name: '1×3 Vertical Strip',
+    category: 'Classic Strips',
+    badge: '1×3',
+    slots: 3,
+    cols: 1,
+    aspect: '2 × 6 in',
+    bg: '#fef3c7',
+    accent: '#92400e',
+    defaultFilter: 'vintage',
+  },
+  {
+    id: 'horizontal-3x1',
+    name: '3×1 Horizontal Strip',
+    category: 'Classic Strips',
+    badge: '3×1',
+    slots: 3,
+    cols: 3,
+    aspect: '6 × 2 in',
+    bg: '#fdf2f8',
+    accent: '#be185d',
+  },
+  {
+    id: 'six-photo-strip',
+    name: '6-Photo Strip',
+    category: 'Filter Booths',
+    badge: '6 SHOTS',
+    slots: 6,
+    cols: 2,
+    aspect: '4 × 6 in',
+    bg: '#ede9fe',
+    accent: '#6d28d9',
+  },
+  {
     id: 'studio-portrait',
-    name: 'Studio Portrait',
+    name: 'Single Portrait',
     category: 'Studio',
-    badge: 'STUDIO',
+    badge: 'PORTRAIT',
     slots: 1,
     cols: 1,
     aspect: '4 × 5 in',
@@ -49,27 +72,15 @@ const TEMPLATES = [
     accent: '#f5c451',
   },
   {
-    id: 'vintage-strip',
-    name: 'Vintage Photo Strip',
+    id: 'two-person-strip',
+    name: 'Two-Photo Strip',
     category: 'Filter Booths',
-    badge: 'RETRO',
-    slots: 3,
-    cols: 1,
-    aspect: '6 × 2 in',
-    bg: '#fef3c7',
-    accent: '#92400e',
-    defaultFilter: 'vintage',
-  },
-  {
-    id: 'multi-collage',
-    name: 'Multi-Person Collage',
-    category: 'Filter Booths',
-    badge: 'GROUP',
-    slots: 4,
+    badge: 'DUO',
+    slots: 2,
     cols: 2,
-    aspect: '6 × 4 in',
-    bg: '#ede9fe',
-    accent: '#6d28d9',
+    aspect: '4 × 3 in',
+    bg: '#f0fdf4',
+    accent: '#166534',
   },
   {
     id: 'special-polaroid',
@@ -161,6 +172,16 @@ function drawCoverImage(ctx, source, dx, dy, dw, dh, mirror = false) {
   ctx.restore()
 }
 
+function loadImage(src) {
+  return new Promise((resolve) => {
+    if (!src) return resolve(null)
+    const img = new Image()
+    img.onload = () => resolve(img)
+    img.onerror = () => resolve(null)
+    img.src = src
+  })
+}
+
 export default function SnapTogether({
   open,
   roomCode,
@@ -177,7 +198,11 @@ export default function SnapTogether({
 }) {
   const [category, setCategory] = useState('All')
   const [countdown, setCountdown] = useState(null)
+  const [activeSlotInfo, setActiveSlotInfo] = useState(null)
+  const [capturedSlots, setCapturedSlots] = useState([])
+  const [lastCapturedIdx, setLastCapturedIdx] = useState(null)
   const [capturedImage, setCapturedImage] = useState(null)
+  const [allowPartialSave, setAllowPartialSave] = useState(false)
   const [editing, setEditing] = useState(false)
   const [flashActive, setFlashActive] = useState(false)
 
@@ -190,7 +215,7 @@ export default function SnapTogether({
   const previewTileRefs = useRef({})
   const localPreviewVideoRef = useRef(null)
   const editorCanvasRef = useRef(null)
-  const latestCaptureFnRef = useRef(null)
+  const latestCaptureSlotFnRef = useRef(null)
   const countdownTimerRef = useRef(null)
 
   const activeTemplate = useMemo(
@@ -208,6 +233,22 @@ export default function SnapTogether({
     return Array.from(new Map(base.map((p) => [p.id || p.name, p])).values())
   }, [participants, myName])
 
+  const filledCount = useMemo(
+    () => capturedSlots.slice(0, activeTemplate.slots).filter(Boolean).length,
+    [capturedSlots, activeTemplate.slots]
+  )
+  const isComplete = filledCount === activeTemplate.slots
+
+  // Reset slots cleanly when template changes
+  useEffect(() => {
+    setCapturedSlots(Array(activeTemplate.slots).fill(null))
+    setLastCapturedIdx(null)
+    setCapturedImage(null)
+    setEditedDataUrl(null)
+    setAllowPartialSave(false)
+    setEditing(false)
+  }, [activeTemplate.id, activeTemplate.slots])
+
   function findRemoteVideoStream(p) {
     if (!remoteStreams?.length) return null
     const exact = remoteStreams.find(
@@ -216,9 +257,11 @@ export default function SnapTogether({
     if (exact) return exact
     const sameNameCount = peopleList.filter((x) => x.name === p.name).length
     if (sameNameCount === 1) {
-      return remoteStreams.find(
-        (s) => s.participantIdentity === p.name && s.kind === 'video' && !s.isScreenShare
-      ) || null
+      return (
+        remoteStreams.find(
+          (s) => s.participantIdentity === p.name && s.kind === 'video' && !s.isScreenShare
+        ) || null
+      )
     }
     return null
   }
@@ -267,17 +310,66 @@ export default function SnapTogether({
     }
   }, [localStream, localVideoRef, open, displayMode, cameraOn])
 
-  function performLocalCompositeCapture() {
-    setFlashActive(true)
-    setTimeout(() => setFlashActive(false), 260)
-
-    const tpl = activeTemplate
+  // Capture ONE group photograph containing all consenting participants at the exact current moment
+  function captureSingleGroupFrame() {
     const count = Math.min(4, Math.max(1, peopleList.length))
+    const frameCanvas = document.createElement('canvas')
+    frameCanvas.width = 960
+    frameCanvas.height = 540
+    const ctx = frameCanvas.getContext('2d')
+
+    ctx.fillStyle = '#18141c'
+    ctx.fillRect(0, 0, frameCanvas.width, frameCanvas.height)
+
+    const subCols = count <= 2 ? count : 2
+    const subRows = Math.ceil(count / subCols)
+    const subW = frameCanvas.width / subCols
+    const subH = frameCanvas.height / subRows
+
+    peopleList.slice(0, 4).forEach((p, idx) => {
+      const sc = idx % subCols
+      const sr = Math.floor(idx / subCols)
+      const px = sc * subW
+      const py = sr * subH
+      const tileEl = previewTileRefs.current[p.id || p.name]
+      const videoEl = tileEl?.querySelector?.('video')
+      const canvasEl = tileEl?.querySelector?.('canvas')
+
+      if (videoEl && videoEl.readyState >= 2 && videoEl.videoWidth > 0 && videoEl.srcObject) {
+        drawCoverImage(ctx, videoEl, px, py, subW, subH, !!p.isMe)
+      } else if (canvasEl && canvasEl.width > 0) {
+        drawCoverImage(ctx, canvasEl, px, py, subW, subH, false)
+      } else {
+        ctx.fillStyle = '#251a2b'
+        ctx.fillRect(px, py, subW, subH)
+        ctx.fillStyle = '#f5c451'
+        ctx.font = '700 40px system-ui, sans-serif'
+        ctx.textAlign = 'center'
+        ctx.fillText((p.name || 'G').slice(0, 1).toUpperCase(), px + subW / 2, py + subH / 2 - 6)
+        ctx.fillStyle = '#cbd5e1'
+        ctx.font = '600 15px system-ui, sans-serif'
+        ctx.fillText('Camera off', px + subW / 2, py + subH / 2 + 24)
+      }
+
+      ctx.fillStyle = 'rgba(0,0,0,0.62)'
+      ctx.fillRect(px + 10, py + subH - 34, Math.min(subW - 20, 165), 24)
+      ctx.fillStyle = '#ffffff'
+      ctx.font = '600 13px system-ui, sans-serif'
+      ctx.textAlign = 'left'
+      ctx.fillText((p.name || 'Guest').slice(0, 18), px + 16, py + subH - 17)
+    })
+
+    return frameCanvas.toDataURL('image/png')
+  }
+
+  async function composeFinalTemplateImage(slotsArr, tpl) {
+    const slotImages = await Promise.all(slotsArr.slice(0, tpl.slots).map((src) => loadImage(src)))
 
     const canvas = document.createElement('canvas')
-    const isStrip = tpl.cols === 1 && tpl.slots >= 3
-    canvas.width = isStrip ? 720 : 1200
-    canvas.height = isStrip ? 1480 : 900
+    const isVerticalStrip = tpl.cols === 1 && tpl.slots >= 3
+    const isWideStrip = tpl.cols >= 3 && tpl.slots === 3
+    canvas.width = isVerticalStrip ? 720 : isWideStrip ? 1440 : 1200
+    canvas.height = isVerticalStrip ? (tpl.slots === 3 ? 1180 : 1480) : isWideStrip ? 560 : tpl.slots === 6 ? 1320 : 920
     const ctx = canvas.getContext('2d')
 
     ctx.fillStyle = tpl.bg || '#ffffff'
@@ -308,43 +400,15 @@ export default function SnapTogether({
       ctx.fillStyle = '#18141c'
       ctx.fillRect(sx, sy, slotW, slotH)
 
-      const subCols = count <= 2 ? count : 2
-      const subRows = Math.ceil(count / subCols)
-      const subW = slotW / subCols
-      const subH = slotH / subRows
-
-      peopleList.slice(0, 4).forEach((p, idx) => {
-        const sc = idx % subCols
-        const sr = Math.floor(idx / subCols)
-        const px = sx + sc * subW
-        const py = sy + sr * subH
-        const tileEl = previewTileRefs.current[p.id || p.name]
-        const videoEl = tileEl?.querySelector?.('video')
-        const canvasEl = tileEl?.querySelector?.('canvas')
-
-        if (videoEl && videoEl.readyState >= 2 && videoEl.videoWidth > 0 && videoEl.srcObject) {
-          drawCoverImage(ctx, videoEl, px, py, subW, subH, !!p.isMe)
-        } else if (canvasEl && canvasEl.width > 0) {
-          drawCoverImage(ctx, canvasEl, px, py, subW, subH, false)
-        } else {
-          ctx.fillStyle = '#251a2b'
-          ctx.fillRect(px, py, subW, subH)
-          ctx.fillStyle = '#f5c451'
-          ctx.font = '700 32px system-ui, sans-serif'
-          ctx.textAlign = 'center'
-          ctx.fillText((p.name || 'G').slice(0, 1).toUpperCase(), px + subW / 2, py + subH / 2 - 4)
-          ctx.fillStyle = '#cbd5e1'
-          ctx.font = '600 13px system-ui, sans-serif'
-          ctx.fillText('Camera off', px + subW / 2, py + subH / 2 + 22)
-        }
-
-        ctx.fillStyle = 'rgba(0,0,0,0.62)'
-        ctx.fillRect(px + 8, py + subH - 28, Math.min(subW - 16, 145), 22)
-        ctx.fillStyle = '#ffffff'
-        ctx.font = '600 12px system-ui, sans-serif'
-        ctx.textAlign = 'left'
-        ctx.fillText((p.name || 'Guest').slice(0, 16), px + 14, py + subH - 13)
-      })
+      const img = slotImages[s]
+      if (img) {
+        drawCoverImage(ctx, img, sx, sy, slotW, slotH, false)
+      } else {
+        ctx.fillStyle = '#94a3b8'
+        ctx.font = '600 18px system-ui, sans-serif'
+        ctx.textAlign = 'center'
+        ctx.fillText(`Empty Slot ${s + 1}`, sx + slotW / 2, sy + slotH / 2)
+      }
     }
 
     ctx.fillStyle = tpl.accent || '#18181b'
@@ -355,12 +419,29 @@ export default function SnapTogether({
     const url = canvas.toDataURL('image/png')
     setCapturedImage(url)
     setEditedDataUrl(url)
-    setEditor({ ...DEFAULT_EDITOR, filterId: tpl.defaultFilter || 'natural' })
-    setUndoStack([])
-    setRedoStack([])
   }
 
-  latestCaptureFnRef.current = performLocalCompositeCapture
+  async function handleCaptureForSlot(slotIndex, totalSlots) {
+    setFlashActive(true)
+    setTimeout(() => setFlashActive(false), 240)
+
+    const frameUrl = captureSingleGroupFrame()
+    setLastCapturedIdx(slotIndex)
+    setCapturedSlots((prev) => {
+      const next = Array.from({ length: activeTemplate.slots }, (_, i) => prev[i] || null)
+      next[slotIndex] = frameUrl
+      const filledNow = next.filter(Boolean).length
+      if (filledNow === activeTemplate.slots || slotIndex + 1 === totalSlots) {
+        composeFinalTemplateImage(next, activeTemplate)
+        setEditor({ ...DEFAULT_EDITOR, filterId: activeTemplate.defaultFilter || 'natural' })
+        setUndoStack([])
+        setRedoStack([])
+      }
+      return next
+    })
+  }
+
+  latestCaptureSlotFnRef.current = handleCaptureForSlot
 
   // Synchronized countdown & retake listener (registered cleanly once per open)
   useEffect(() => {
@@ -373,28 +454,36 @@ export default function SnapTogether({
     }
     function onCaptureTrigger(e) {
       clearCountdownTimer()
-      const { captureAt, timerSec } = e.detail || {}
-      const targetAt = captureAt || Date.now() + (timerSec || 0) * 1000
-      setCapturedImage(null)
-      setEditing(false)
+      const { captureAt, timerSec, slotIndex = 0, totalSlots = 1 } = e.detail || {}
+      const targetAt = captureAt || Date.now() + (timerSec || 3) * 1000
+      if (slotIndex === 0 && !e.detail?.singleSlotOnly) {
+        setCapturedImage(null)
+        setEditedDataUrl(null)
+        setEditing(false)
+      }
+      setActiveSlotInfo({ slotIndex, totalSlots })
       const tick = () => {
         const remMs = targetAt - Date.now()
         if (remMs <= 60) {
           setCountdown(null)
-          latestCaptureFnRef.current?.()
+          setActiveSlotInfo(null)
+          latestCaptureSlotFnRef.current?.(slotIndex, totalSlots)
           return
         }
         setCountdown(Math.ceil(remMs / 1000))
-        countdownTimerRef.current = setTimeout(tick, 100)
+        countdownTimerRef.current = setTimeout(tick, 90)
       }
       tick()
     }
     function onRetakeTrigger() {
       clearCountdownTimer()
+      setCapturedSlots(Array(activeTemplate.slots).fill(null))
+      setLastCapturedIdx(null)
       setCapturedImage(null)
       setEditedDataUrl(null)
       setEditing(false)
       setCountdown(null)
+      setActiveSlotInfo(null)
     }
     window.addEventListener('faceplay-snap-capture', onCaptureTrigger)
     window.addEventListener('faceplay-snap-retake', onRetakeTrigger)
@@ -403,7 +492,7 @@ export default function SnapTogether({
       window.removeEventListener('faceplay-snap-capture', onCaptureTrigger)
       window.removeEventListener('faceplay-snap-retake', onRetakeTrigger)
     }
-  }, [open])
+  }, [open, activeTemplate.slots])
 
   // Re-render edited canvas whenever editor state changes
   useEffect(() => {
@@ -466,8 +555,15 @@ export default function SnapTogether({
 
   if (!open) return null
 
-  function handleDownload() {
-    const url = editedDataUrl || capturedImage
+  const sequenceRunning = Boolean(snapState?.sequenceActive) || countdown !== null
+
+  async function handleDownload() {
+    if (!isComplete && !allowPartialSave) return
+    let url = editedDataUrl || capturedImage
+    if (!url && filledCount > 0) {
+      await composeFinalTemplateImage(capturedSlots, activeTemplate)
+      return
+    }
     if (!url) return
     const a = document.createElement('a')
     a.href = url
@@ -533,7 +629,8 @@ export default function SnapTogether({
               <div className="snap-stage-grid">
                 <div className="snap-live-panel">
                   <div className="snap-panel-label">
-                    Live Booth ({peopleList.length} {peopleList.length === 1 ? 'person' : 'people'})
+                    Live Booth ({peopleList.length} {peopleList.length === 1 ? 'person' : 'people'}) •{' '}
+                    {activeTemplate.slots} {activeTemplate.slots === 1 ? 'photo' : 'photos'} required
                   </div>
                   <div className={`snap-participants-grid count-${Math.min(4, peopleList.length)}`}>
                     {peopleList.map((p) => {
@@ -575,46 +672,91 @@ export default function SnapTogether({
                   </div>
 
                   {countdown !== null && (
-                    <div className="snap-countdown-badge">{countdown}</div>
+                    <div className="snap-countdown-badge">
+                      <span>{countdown}</span>
+                      {activeSlotInfo && (
+                        <small className="snap-countdown-sub">
+                          Shot {activeSlotInfo.slotIndex + 1}/{activeSlotInfo.totalSlots}
+                        </small>
+                      )}
+                    </div>
                   )}
 
                   <div className="snap-controls-bar">
                     <div className="snap-timer-group">
                       <Timer size={14} />
-                      {[0, 3, 5].map((sec) => (
+                      {[3, 5].map((sec) => (
                         <button
                           key={sec}
                           type="button"
-                          className={`snap-timer-btn ${(snapState?.timerSec ?? 3) === sec ? 'active' : ''}`}
-                          onClick={() => onEmit?.('snap-update', { room: roomCode, timerSec: sec })}
+                          disabled={sequenceRunning}
+                          className={`snap-timer-btn ${(snapState?.timerSec === 5 ? 5 : 3) === sec ? 'active' : ''}`}
+                          onClick={() =>
+                            onEmit?.('snap-update', {
+                              room: roomCode,
+                              timerSec: sec,
+                              totalSlots: activeTemplate.slots,
+                            })
+                          }
                         >
-                          {sec === 0 ? 'Instant' : `${sec}s`}
+                          {sec}s
                         </button>
                       ))}
                     </div>
                     <button
                       type="button"
                       className="snap-capture-btn"
-                      disabled={countdown !== null}
+                      disabled={sequenceRunning}
                       onClick={() =>
                         onEmit?.('snap-capture', {
                           room: roomCode,
-                          timerSec: snapState?.timerSec ?? 3,
+                          timerSec: snapState?.timerSec === 5 ? 5 : 3,
+                          totalSlots: activeTemplate.slots,
                         })
                       }
                     >
                       <Camera size={16} />
-                      {countdown !== null ? `Capturing in ${countdown}…` : 'Capture Photo'}
+                      {countdown !== null
+                        ? `Shot ${(activeSlotInfo?.slotIndex ?? 0) + 1}/${activeSlotInfo?.totalSlots ?? activeTemplate.slots} in ${countdown}…`
+                        : sequenceRunning
+                          ? 'Capturing sequence…'
+                          : `Capture ${activeTemplate.slots} ${activeTemplate.slots === 1 ? 'Photo' : 'Photos'}`}
                     </button>
-                    {capturedImage && (
+                    {lastCapturedIdx !== null && !sequenceRunning && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={() =>
+                          onEmit?.('snap-retake-slot', {
+                            room: roomCode,
+                            slotIndex: lastCapturedIdx,
+                            timerSec: snapState?.timerSec === 5 ? 5 : 3,
+                          })
+                        }
+                      >
+                        <RotateCcw size={14} /> Retake Current (#{lastCapturedIdx + 1})
+                      </button>
+                    )}
+                    {filledCount > 0 && !sequenceRunning && (
                       <>
                         <button
                           type="button"
                           className="secondary"
-                          onClick={() => onEmit?.('snap-retake', { room: roomCode })}
+                          onClick={() => onEmit?.('snap-retake', { room: roomCode, mode: 'all' })}
                         >
-                          <RotateCcw size={14} /> Retake
+                          <RotateCcw size={14} /> Retake Sequence
                         </button>
+                        <button
+                          type="button"
+                          className="secondary"
+                          onClick={() => onEmit?.('snap-retake', { room: roomCode, mode: 'clear' })}
+                        >
+                          <Trash2 size={14} /> Clear All
+                        </button>
+                      </>
+                    )}
+                    {isComplete && (
+                      <>
                         <button type="button" className="secondary" onClick={() => setEditing(true)}>
                           <Edit3 size={14} /> Edit Photo
                         </button>
@@ -624,13 +766,33 @@ export default function SnapTogether({
                       </>
                     )}
                   </div>
+                  {filledCount > 0 && !isComplete && !sequenceRunning && (
+                    <label className="snap-partial-check">
+                      <input
+                        type="checkbox"
+                        checked={allowPartialSave}
+                        onChange={(e) => {
+                          setAllowPartialSave(e.target.checked)
+                          if (e.target.checked) composeFinalTemplateImage(capturedSlots, activeTemplate)
+                        }}
+                      />
+                      <span>Allow partial save ({filledCount}/{activeTemplate.slots} captured)</span>
+                      {allowPartialSave && (
+                        <button type="button" className="snap-download-btn" onClick={handleDownload}>
+                          <Download size={13} /> Save Partial
+                        </button>
+                      )}
+                    </label>
+                  )}
                 </div>
 
                 <div className="snap-preview-panel">
                   <div className="snap-panel-label">
-                    {capturedImage ? 'Group Photo Preview (Private — not saved to server)' : `Template Preview: ${activeTemplate.name}`}
+                    {isComplete && capturedImage
+                      ? 'Completed Composition (Private — not saved to server)'
+                      : `Template Slots (${filledCount}/${activeTemplate.slots} captured)`}
                   </div>
-                  {capturedImage ? (
+                  {isComplete && capturedImage ? (
                     <img src={editedDataUrl || capturedImage} alt="Captured Photo Booth" className="snap-captured-img" />
                   ) : (
                     <div
@@ -639,12 +801,39 @@ export default function SnapTogether({
                     >
                       <div className="snap-mockup-head">{activeTemplate.name}</div>
                       <div className="snap-mockup-slots" style={{ gridTemplateColumns: `repeat(${activeTemplate.cols}, 1fr)` }}>
-                        {Array.from({ length: activeTemplate.slots }).map((_, idx) => (
-                          <div key={idx} className="snap-mockup-slot">
-                            <span>Frame {idx + 1}</span>
-                            <small>{peopleList.length} {peopleList.length === 1 ? 'person' : 'people'}</small>
-                          </div>
-                        ))}
+                        {Array.from({ length: activeTemplate.slots }).map((_, idx) => {
+                          const slotUrl = capturedSlots[idx]
+                          return (
+                            <div key={idx} className="snap-mockup-slot">
+                              {slotUrl ? (
+                                <div className="snap-slot-filled">
+                                  <img src={slotUrl} alt={`Shot ${idx + 1}`} className="snap-slot-thumb" />
+                                  {!sequenceRunning && (
+                                    <button
+                                      type="button"
+                                      className="snap-slot-retake-btn"
+                                      title={`Retake photo ${idx + 1}`}
+                                      onClick={() =>
+                                        onEmit?.('snap-retake-slot', {
+                                          room: roomCode,
+                                          slotIndex: idx,
+                                          timerSec: snapState?.timerSec === 5 ? 5 : 3,
+                                        })
+                                      }
+                                    >
+                                      <RotateCcw size={11} />
+                                    </button>
+                                  )}
+                                </div>
+                              ) : (
+                                <>
+                                  <span>Photo {idx + 1}</span>
+                                  <small>{peopleList.length} {peopleList.length === 1 ? 'person' : 'people'}</small>
+                                </>
+                              )}
+                            </div>
+                          )
+                        })}
                       </div>
                       <div className="snap-mockup-foot">{activeTemplate.aspect}</div>
                     </div>
@@ -657,8 +846,15 @@ export default function SnapTogether({
                   <button
                     key={tpl.id}
                     type="button"
+                    disabled={sequenceRunning}
                     className={`snap-template-card ${activeTemplate.id === tpl.id ? 'selected' : ''}`}
-                    onClick={() => onEmit?.('snap-update', { room: roomCode, templateId: tpl.id })}
+                    onClick={() =>
+                      onEmit?.('snap-update', {
+                        room: roomCode,
+                        templateId: tpl.id,
+                        totalSlots: tpl.slots,
+                      })
+                    }
                   >
                     <span className="snap-tpl-badge">{tpl.badge}</span>
                     <div className="snap-tpl-mini" style={{ background: tpl.bg, borderColor: tpl.accent }}>
@@ -672,7 +868,7 @@ export default function SnapTogether({
                       </div>
                     </div>
                     <strong className="snap-tpl-name">{tpl.name}</strong>
-                    <small className="snap-tpl-aspect">{tpl.aspect}</small>
+                    <small className="snap-tpl-aspect">{tpl.slots} {tpl.slots === 1 ? 'photo' : 'photos'} • {tpl.aspect}</small>
                   </button>
                 ))}
               </div>
@@ -695,7 +891,7 @@ export default function SnapTogether({
                     <RotateCcw size={14} /> Reset
                   </button>
                   <button type="button" className="snap-download-btn" onClick={handleDownload}>
-                    <Download size={14} /> Save / Download
+                    <Download size={14} /> Download Photo
                   </button>
                 </div>
               </div>

@@ -134,6 +134,11 @@ function getDefaultSnapState() {
     timerSec: 3,
     pendingRequest: null,
     captureSeq: 0,
+    sequenceActive: false,
+    sequenceControllerId: null,
+    sequenceControllerName: '',
+    currentSlotIndex: 0,
+    totalSlots: 4,
     lastNotice: '',
   }
 }
@@ -628,38 +633,149 @@ io.on('connection', (socket) => {
     const room = socket.data.room
     if (!room || data?.room !== room) return
     const current = roomSnap.get(room)
-    if (!current?.active) return
+    if (!current?.active || current.sequenceActive) return
+    const nextTemplate =
+      typeof data.templateId === 'string' && data.templateId.length <= 48 ? data.templateId : current.templateId
+    const nextTimer = [3, 5].includes(Number(data.timerSec)) ? Number(data.timerSec) : current.timerSec
+    const nextTotalSlots =
+      Number.isInteger(Number(data.totalSlots)) && Number(data.totalSlots) >= 1 && Number(data.totalSlots) <= 12
+        ? Number(data.totalSlots)
+        : current.totalSlots
+    const templateChanged = nextTemplate !== current.templateId
     const next = {
       ...current,
-      templateId: typeof data.templateId === 'string' && data.templateId.length <= 48 ? data.templateId : current.templateId,
-      timerSec: [0, 3, 5].includes(Number(data.timerSec)) ? Number(data.timerSec) : current.timerSec,
+      templateId: nextTemplate,
+      timerSec: nextTimer,
+      totalSlots: nextTotalSlots,
+      currentSlotIndex: templateChanged ? 0 : current.currentSlotIndex,
     }
     roomSnap.set(room, next)
     io.to(room).emit('snap-state', next)
+    if (templateChanged) {
+      io.to(room).emit('snap-retake-trigger', { by: socket.data.name, mode: 'clear' })
+    }
   })
 
   socket.on('snap-capture', (data) => {
     const room = socket.data.room
     if (!room || data?.room !== room) return
     const current = roomSnap.get(room)
-    if (!current?.active) return
-    const timerSec = [0, 3, 5].includes(Number(data.timerSec)) ? Number(data.timerSec) : (current.timerSec ?? 3)
+    if (!current?.active || current.sequenceActive) return
+
+    const timerSec = [3, 5].includes(Number(data.timerSec)) ? Number(data.timerSec) : (current.timerSec === 5 ? 5 : 3)
+    const totalSlots =
+      Number.isInteger(Number(data.totalSlots)) && Number(data.totalSlots) >= 1 && Number(data.totalSlots) <= 12
+        ? Number(data.totalSlots)
+        : (current.totalSlots || 4)
+
+    clearSnapTimer(room)
+    const controllerId = socket.id
+    const controllerName = socket.data.name
+
+    const triggerSlot = (slotIdx) => {
+      const latest = roomSnap.get(room)
+      if (!latest?.active) return
+      const seq = (latest.captureSeq || 0) + 1
+      const captureAt = Date.now() + timerSec * 1000
+      const updated = {
+        ...latest,
+        captureSeq: seq,
+        timerSec,
+        totalSlots,
+        sequenceActive: true,
+        sequenceControllerId: controllerId,
+        sequenceControllerName: controllerName,
+        currentSlotIndex: slotIdx,
+        lastNotice: `${controllerName} started capture (${slotIdx + 1}/${totalSlots})…`,
+      }
+      roomSnap.set(room, updated)
+      io.to(room).emit('snap-state', updated)
+      io.to(room).emit('snap-capture-trigger', {
+        seq,
+        slotIndex: slotIdx,
+        totalSlots,
+        timerSec,
+        captureAt,
+        controllerId,
+        controllerName,
+        templateId: updated.templateId,
+        singleSlotOnly: false,
+      })
+
+      const nextDelay = timerSec * 1000 + 850
+      const timer = setTimeout(() => {
+        const after = roomSnap.get(room)
+        if (!after?.active || !after.sequenceActive || after.captureSeq !== seq) return
+        if (slotIdx + 1 < totalSlots) {
+          triggerSlot(slotIdx + 1)
+        } else {
+          const doneState = {
+            ...after,
+            sequenceActive: false,
+            currentSlotIndex: totalSlots,
+            lastNotice: `All ${totalSlots} photo${totalSlots === 1 ? '' : 's'} captured!`,
+          }
+          roomSnap.set(room, doneState)
+          io.to(room).emit('snap-state', doneState)
+          roomSnapTimers.delete(room)
+        }
+      }, nextDelay)
+      roomSnapTimers.set(room, timer)
+    }
+
+    triggerSlot(0)
+  })
+
+  socket.on('snap-retake-slot', (data) => {
+    const room = socket.data.room
+    if (!room || data?.room !== room) return
+    const current = roomSnap.get(room)
+    if (!current?.active || current.sequenceActive) return
+    const slotIndex = Number(data.slotIndex)
+    const totalSlots = current.totalSlots || 4
+    if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex >= totalSlots) return
+
+    clearSnapTimer(room)
+    const timerSec = [3, 5].includes(Number(data.timerSec)) ? Number(data.timerSec) : (current.timerSec === 5 ? 5 : 3)
     const seq = (current.captureSeq || 0) + 1
+    const captureAt = Date.now() + timerSec * 1000
     const next = {
       ...current,
       captureSeq: seq,
       timerSec,
-      lastNotice: `${socket.data.name} triggered a synchronized photo capture!`,
+      sequenceActive: true,
+      sequenceControllerId: socket.id,
+      sequenceControllerName: socket.data.name,
+      currentSlotIndex: slotIndex,
+      lastNotice: `${socket.data.name} is retaking photo ${slotIndex + 1}…`,
     }
     roomSnap.set(room, next)
     io.to(room).emit('snap-state', next)
     io.to(room).emit('snap-capture-trigger', {
       seq,
+      slotIndex,
+      totalSlots,
       timerSec,
-      captureAt: Date.now() + timerSec * 1000,
-      initiatorName: socket.data.name,
-      templateId: current.templateId,
+      captureAt,
+      controllerId: socket.id,
+      controllerName: socket.data.name,
+      templateId: next.templateId,
+      singleSlotOnly: true,
     })
+
+    const timer = setTimeout(() => {
+      const after = roomSnap.get(room)
+      if (!after?.active || after.captureSeq !== seq) return
+      const doneState = {
+        ...after,
+        sequenceActive: false,
+        lastNotice: `Photo ${slotIndex + 1} retaken!`,
+      }
+      roomSnap.set(room, doneState)
+      io.to(room).emit('snap-state', doneState)
+      roomSnapTimers.delete(room)
+    }, timerSec * 1000 + 500)
+    roomSnapTimers.set(room, timer)
   })
 
   socket.on('snap-retake', (data) => {
@@ -667,7 +783,17 @@ io.on('connection', (socket) => {
     if (!room || data?.room !== room) return
     const current = roomSnap.get(room)
     if (!current?.active) return
-    io.to(room).emit('snap-retake-trigger', { by: socket.data.name })
+    clearSnapTimer(room)
+    const mode = data?.mode === 'clear' ? 'clear' : 'all'
+    const next = {
+      ...current,
+      sequenceActive: false,
+      currentSlotIndex: 0,
+      lastNotice: `${socket.data.name} cleared the photos for a fresh retake.`,
+    }
+    roomSnap.set(room, next)
+    io.to(room).emit('snap-state', next)
+    io.to(room).emit('snap-retake-trigger', { by: socket.data.name, mode })
   })
 
   socket.on('snap-stop', (data) => {
