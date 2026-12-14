@@ -3906,3 +3906,102 @@ no-participants{
   height: 100%;
   max-height: 160px;
 }
+
+
+/* === EMOJI+ KEYBOARD TEXT STICKER POPUP === */
+.snap-text-sticker-box {
+  margin-top: 6px;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1.5px solid var(--gold);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.snap-text-sticker-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--gold);
+}
+.snap-text-sticker-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.snap-text-sticker-row input[type="text"] {
+  flex: 1;
+  min-width: 150px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--field);
+  color: var(--silver);
+  font-size: 12.5px;
+}
+.snap-text-sticker-row button {
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+
+/* === CALM, SPACIOUS FEEDBACK MODAL POLISH === */
+.fp-feedback-modal {
+  width: min(520px, 100%);
+  padding: 24px 26px;
+  gap: 14px;
+  border-radius: 20px;
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+}
+.fp-feedback-modal .fp-modal-head {
+  align-items: flex-start;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.fp-feedback-subtitle {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--silver-muted);
+  line-height: 1.4;
+}
+.fp-feedback-modal .fp-field-group {
+  gap: 6px;
+}
+.fp-feedback-modal .fp-field-group label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--silver);
+}
+.fp-feedback-modal input[type="text"],
+.fp-feedback-modal textarea {
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-1);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.fp-feedback-modal input[type="text"]:focus,
+.fp-feedback-modal textarea:focus {
+  outline: none;
+  border-color: var(--gold);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--gold) 20%, transparent);
+}
+.fp-feedback-modal .fp-stars-row {
+  gap: 8px;
+  padding: 4px 0;
+}
+.fp-feedback-modal .fp-star-btn {
+  font-size: 28px;
+  transition: transform 0.15s ease, color 0.15s ease;
+}
+.fp-feedback-modal .fp-star-btn:hover {
+  transform: scale(1.15);
+}
+.fp-feedback-modal .fp-modal-actions {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  gap: 10px;
+}

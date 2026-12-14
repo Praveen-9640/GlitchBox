@@ -2072,7 +2072,10 @@ export default function App() {
         <div className="fp-modal-overlay" role="dialog" aria-label="Send Feedback">
           <form className="fp-modal-card fp-feedback-modal" onSubmit={submitFeedback}>
             <div className="fp-modal-head">
-              <h3>Send Feedback</h3>
+              <div>
+                <h3>Share Your Feedback 💛</h3>
+                <p className="fp-feedback-subtitle">A quick note helps us make FacePlay calmer, smoother, and more fun.</p>
+              </div>
               <button type="button" className="secondary" onClick={() => setFeedbackOpen(false)}>Close</button>
             </div>
 
@@ -2411,40 +2414,55 @@ export default function App() {
           </div>
         )
       })()}
-      {snapState?.pendingRequest && (
-        <div className="ts-global-banner ts-inner-banner" role="status">
-          <span>
-            <b>{snapState.pendingRequest.requesterName}</b> wants to open <b>SnapTogether</b> (Photo Booth). Everyone must approve.
-          </span>
-          {snapState.pendingRequest.approversNeeded?.includes(socketRef.current?.id) &&
-            !snapState.pendingRequest.approvals?.[socketRef.current?.id] && (
-            <div className="ts-banner-btns">
-              <button
-                type="button"
-                className="primary"
-                onClick={() => socketRef.current?.emit('snap-respond', {
-                  room: roomCode,
-                  requestId: snapState.pendingRequest.id,
-                  allow: true,
-                })}
-              >
-                Allow
-              </button>
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => socketRef.current?.emit('snap-respond', {
-                  room: roomCode,
-                  requestId: snapState.pendingRequest.id,
-                  allow: false,
-                })}
-              >
-                Deny
-              </button>
+      {snapState?.pendingRequest && (() => {
+        const req = snapState.pendingRequest
+        const needsMyResponse =
+          req.approversNeeded?.includes(socketRef.current?.id) &&
+          !req.approvals?.[socketRef.current?.id]
+        if (needsMyResponse) {
+          return (
+            <div className="ts-approval-overlay" role="dialog" aria-modal="true" aria-label="SnapTogether invitation">
+              <div className="ts-approval-card">
+                <h3>SnapTogether Request</h3>
+                <p>
+                  <b>{req.requesterName}</b> wants to open <b>SnapTogether</b> (Photo Booth). Everyone must approve.
+                </p>
+                <div className="ts-approval-actions">
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => socketRef.current?.emit('snap-respond', {
+                      room: roomCode,
+                      requestId: req.id,
+                      allow: true,
+                    })}
+                  >
+                    Allow
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => socketRef.current?.emit('snap-respond', {
+                      room: roomCode,
+                      requestId: req.id,
+                      allow: false,
+                    })}
+                  >
+                    Deny
+                  </button>
+                </div>
+              </div>
             </div>
-          )}
-        </div>
-      )}
+          )
+        }
+        return (
+          <div className="ts-global-banner ts-inner-banner" role="status">
+            <span>
+              <b>{req.requesterName}</b> wants to open <b>SnapTogether</b> (Photo Booth). Waiting for everyone's approval…
+            </span>
+          </div>
+        )
+      })()}
       {togetherOpen && isPortraitMobile && !bypassRotatePrompt && (
         <div className="ts-rotate-overlay" role="dialog" aria-label="Rotate phone to landscape">
           <div className="ts-rotate-phone-icon" aria-hidden="true">📱</div>

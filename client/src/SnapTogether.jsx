@@ -247,8 +247,9 @@ export default function SnapTogether({
   const [processingCapture, setProcessingCapture] = useState(false)
   const [processingMsgIdx, setProcessingMsgIdx] = useState(0)
   const [processingError, setProcessingError] = useState('')
-  const [customEmojis, setCustomEmojis] = useState([])
-  const [emojiImportError, setEmojiImportError] = useState('')
+  const [textStickerOpen, setTextStickerOpen] = useState(false)
+  const [textStickerInput, setTextStickerInput] = useState('')
+  const [textStickerError, setTextStickerError] = useState('')
 
   // Editor state with Undo / Redo history
   const [editor, setEditor] = useState(DEFAULT_EDITOR)
@@ -661,16 +662,19 @@ export default function SnapTogether({
         ctx.save()
         ctx.translate(sx, sy)
         ctx.rotate(((st.rotation || 0) * Math.PI) / 180)
-        if (st.type === 'image' && st.src) {
-          let loaded = stickerImgCacheRef.current.get(st.src)
-          if (!loaded) {
-            loaded = await loadImage(st.src)
-            if (loaded) stickerImgCacheRef.current.set(st.src, loaded)
-          }
-          if (loaded) {
-            const sz = st.size || 76
-            ctx.drawImage(loaded, -sz / 2, -sz / 2, sz, sz)
-          }
+        if (st.type === 'text') {
+          const sz = st.size || 36
+          ctx.font = `800 ${sz}px system-ui, -apple-system, sans-serif`
+          ctx.textAlign = 'center'
+          ctx.textBaseline = 'middle'
+          ctx.shadowColor = 'rgba(0, 0, 0, 0.45)'
+          ctx.shadowBlur = 8
+          ctx.lineWidth = Math.max(4, Math.round(sz * 0.16))
+          ctx.lineJoin = 'round'
+          ctx.strokeStyle = 'rgba(17, 17, 21, 0.9)'
+          ctx.strokeText(st.emoji, 0, 0)
+          ctx.fillStyle = st.color || '#ffffff'
+          ctx.fillText(st.emoji, 0, 0)
         } else {
           ctx.font = `${st.size || 56}px system-ui, sans-serif`
           ctx.textAlign = 'center'
@@ -729,7 +733,14 @@ export default function SnapTogether({
     setSelectedStickerId(id)
   }
 
-  function addImageSticker(src, label = 'Custom') {
+  function addTextSticker(e) {
+    e?.preventDefault?.()
+    const trimmed = textStickerInput.trim().slice(0, 48)
+    if (!trimmed) {
+      setTextStickerError('Type any text or emoji first!')
+      return
+    }
+    setTextStickerError('')
     const id = `${Date.now()}_${Math.random()}`
     commitEditor((prev) => ({
       ...prev,
@@ -737,42 +748,19 @@ export default function SnapTogether({
         ...prev.stickers,
         {
           id,
-          type: 'image',
-          src,
-          emoji: label,
-          x: 25 + ((prev.stickers.length * 15) % 50),
-          y: 25 + ((prev.stickers.length * 12) % 50),
-          size: 80,
+          type: 'text',
+          emoji: trimmed,
+          color: '#ffffff',
+          x: 24 + ((prev.stickers.length * 14) % 52),
+          y: 24 + ((prev.stickers.length * 12) % 52),
+          size: 36,
           rotation: 0,
         },
       ],
     }))
     setSelectedStickerId(id)
-  }
-
-  function handleImportEmojiFile(e) {
-    const file = e.target.files?.[0]
-    e.target.value = ''
-    if (!file) return
-    setEmojiImportError('')
-    const okTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
-    if (!okTypes.includes(file.type) && !/\.(png|jpe?g|webp|gif)$/i.test(file.name)) {
-      setEmojiImportError('Please select a PNG, JPG, JPEG, WEBP, or GIF image.')
-      return
-    }
-    const reader = new FileReader()
-    reader.onload = () => {
-      const dataUrl = typeof reader.result === 'string' ? reader.result : ''
-      if (!dataUrl) {
-        setEmojiImportError('Failed to read the selected image.')
-        return
-      }
-      const item = { id: `${Date.now()}_${Math.random()}`, name: file.name, dataUrl }
-      setCustomEmojis((prev) => [...prev, item])
-      addImageSticker(dataUrl, file.name.slice(0, 12))
-    }
-    reader.onerror = () => setEmojiImportError('Failed to load image file.')
-    reader.readAsDataURL(file)
+    setTextStickerInput('')
+    setTextStickerOpen(false)
   }
 
   function handleStickerPointerMove(e) {
@@ -1258,33 +1246,45 @@ export default function SnapTogether({
                       </div>
                     ))}
                     <div className="snap-emoji-plus-row">
-                      <input
-                        ref={emojiFileInputRef}
-                        type="file"
-                        accept=".png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif"
-                        style={{ display: 'none' }}
-                        onChange={handleImportEmojiFile}
-                      />
                       <button
                         type="button"
-                        className="secondary snap-emoji-plus-btn"
-                        onClick={() => emojiFileInputRef.current?.click()}
+                        className={`secondary snap-emoji-plus-btn ${textStickerOpen ? 'active' : ''}`}
+                        onClick={() => {
+                          setTextStickerError('')
+                          setTextStickerOpen((o) => !o)
+                        }}
                       >
                         ➕ Emoji+
                       </button>
-                      {customEmojis.map((ce) => (
-                        <button
-                          key={ce.id}
-                          type="button"
-                          className="snap-sticker-btn snap-custom-emoji-btn"
-                          title={`Add ${ce.name}`}
-                          onClick={() => addImageSticker(ce.dataUrl, ce.name.slice(0, 12))}
-                        >
-                          <img src={ce.dataUrl} alt={ce.name} />
-                        </button>
-                      ))}
                     </div>
-                    {emojiImportError && <small className="fp-field-error">{emojiImportError}</small>}
+                    {textStickerOpen && (
+                      <div className="snap-text-sticker-box">
+                        <div className="snap-text-sticker-title">Create Your Own Sticker ✨</div>
+                        <div className="snap-text-sticker-row">
+                          <input
+                            type="text"
+                            value={textStickerInput}
+                            onChange={(e) => {
+                              setTextStickerInput(e.target.value)
+                              if (textStickerError) setTextStickerError('')
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                addTextSticker()
+                              }
+                            }}
+                            placeholder="Type anything you want..."
+                            maxLength={48}
+                            autoFocus
+                          />
+                          <button type="button" className="primary" onClick={addTextSticker}>
+                            Add Sticker
+                          </button>
+                        </div>
+                        {textStickerError && <small className="fp-field-error">{textStickerError}</small>}
+                      </div>
+                    )}
                     {editor.stickers.length > 0 && (
                       <button type="button" className="secondary" onClick={() => { setSelectedStickerId(null); commitEditor({ stickers: [] }) }}>
                         Clear Stickers ({editor.stickers.length})
