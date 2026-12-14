@@ -152,7 +152,10 @@ export default function TogetherSpace({
   useEffect(() => {
     setUrlInput(tabScopedUrl || '')
     setAudioLoadError('')
-  }, [tabScopedUrl, activeTab])
+    if (isYouTube && ytSearchError.includes('Start YouTube Demo first')) {
+      setYtSearchError('')
+    }
+  }, [tabScopedUrl, activeTab, isYouTube])
 
   function lockRemoteSync(ms = 700) {
     remoteSyncLockRef.current = true
@@ -404,6 +407,10 @@ export default function TogetherSpace({
     e?.preventDefault()
     const q = ytSearchQuery.trim()
     if (!q) return
+    if (!isYouTube) {
+      setYtSearchError('Start YouTube Demo first to activate YouTube search! 🎵')
+      return
+    }
     setYtSearching(true)
     setYtSearchError('')
     try {
@@ -463,7 +470,7 @@ export default function TogetherSpace({
     setScreenNotice(
       res.hasAudio
         ? 'Sharing screen video + tab/system audio.'
-        : 'Sharing screen video only (audio was not granted or is unsupported).'
+        : "Your screen is being shared without audio. To share audio too, enable 'Share tab audio' or 'Share system audio' in your browser's screen-sharing dialog, if available."
     )
     socket?.emit('together-update', {
       room: roomCode,

@@ -292,8 +292,17 @@ export function useLiveKit(roomCode, name, socketRef) {
         syncRemoteCameraStates(room)
       })
 
-      room.on(RoomEvent.TrackPublished, (publication) => {
-        if (!publication.isSubscribed && typeof publication.setSubscribed === 'function') {
+      room.on(RoomEvent.TrackPublished, (publication, participant) => {
+        if (publication.track && participant) {
+          remoteTracksRef.current.set(publication.trackSid, {
+            track: publication.track,
+            participantIdentity: participant.identity,
+            kind: publication.track.kind,
+            isScreenShare: isScreenPublication(publication, LiveKit),
+            muted: Boolean(publication.isMuted)
+          })
+          updateRemoteStreams()
+        } else if (!publication.isSubscribed && typeof publication.setSubscribed === 'function') {
           try {
             publication.setSubscribed(true)
           } catch {}
@@ -730,6 +739,31 @@ export function useLiveKit(roomCode, name, socketRef) {
     }
   }, [])
 
+  const refreshRemoteTracks = useCallback(async () => {
+    const room = roomRef.current
+    if (!room) return
+    try {
+      const LiveKit = await getLiveKitClient()
+      room.remoteParticipants.forEach((participant) => {
+        participant.trackPublications.forEach((publication) => {
+          if (publication.track) {
+            remoteTracksRef.current.set(publication.trackSid, {
+              track: publication.track,
+              participantIdentity: participant.identity,
+              kind: publication.track.kind,
+              isScreenShare: isScreenPublication(publication, LiveKit),
+              muted: Boolean(publication.isMuted)
+            })
+          } else if (typeof publication.setSubscribed === 'function' && !publication.isSubscribed) {
+            try { publication.setSubscribed(true) } catch {}
+          }
+        })
+      })
+      updateRemoteStreams()
+      syncRemoteCameraStates(room)
+    } catch {}
+  }, [])
+
   // Cleanup on unmount
   useEffect(() => {
     return () => {
@@ -758,5 +792,6 @@ export function useLiveKit(roomCode, name, socketRef) {
     syncMicEnabled,
     startScreenShare,
     stopScreenShare,
+    refreshRemoteTracks,
   }
 }

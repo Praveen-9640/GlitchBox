@@ -3839,3 +3839,70 @@ no-participants{
 @keyframes spin {
   to { transform: rotate(360deg); }
 }
+
+
+/* === CENTERED TOGETHER SPACE APPROVAL & LARGER RETURN TO ROOM === */
+.ts-approval-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 165;
+  background: rgba(10, 8, 16, 0.72);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.ts-approval-card {
+  width: min(420px, 100%);
+  background: var(--surface-0);
+  border: 1.5px solid var(--gold);
+  border-radius: 18px;
+  padding: 20px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: var(--silver);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+}
+.ts-approval-card h3 {
+  margin: 0;
+  font-size: 18px;
+  color: var(--gold);
+}
+.ts-approval-card p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.ts-approval-actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+.ts-approval-actions button {
+  min-width: 108px;
+  padding: 9px 18px;
+  font-weight: 700;
+}
+.ts-return-btn {
+  padding: 11px 22px !important;
+  font-size: 14.5px !important;
+  font-weight: 800 !important;
+  min-height: 44px;
+}
+.snap-tile-avatar {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  background: #251a2b;
+  padding: 8px;
+}
+.snap-tile-avatar .avatar-svg {
+  width: 100%;
+  height: 100%;
+  max-height: 160px;
+}

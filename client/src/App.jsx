@@ -237,6 +237,8 @@ export default function App() {
   const [togetherState, setTogetherState] = useState(null)
   const [snapState, setSnapState] = useState(null)
   const [snapOpen, setSnapOpen] = useState(false)
+  const [snapCamPromptOpen, setSnapCamPromptOpen] = useState(false)
+  const prevSnapOpenRef = useRef(false)
   const [scubaLoading, setScubaLoading] = useState(false)
   const [scubaMsgIdx, setScubaMsgIdx] = useState(0)
   const [scubaVideoFailed, setScubaVideoFailed] = useState(false)
@@ -330,6 +332,7 @@ export default function App() {
     syncMicEnabled,
     startScreenShare,
     stopScreenShare,
+    refreshRemoteTracks,
   } = useLiveKit(roomCode, name, socketRef)
 
   // Per-parameter refs (avoid re-render cycles)
@@ -974,6 +977,20 @@ export default function App() {
     return () => clearTimeout(t)
   }, [scubaLoading])
 
+  // Refresh LiveKit remote tracks when Photo Booth opens & prompt to switch to live camera if needed
+  useEffect(() => {
+    const wasOpen = prevSnapOpenRef.current
+    prevSnapOpenRef.current = snapOpen
+    if (snapOpen) {
+      refreshRemoteTracks?.()
+      if (!wasOpen && (modeRef.current === 'avatar' || !cameraOnRef.current)) {
+        setSnapCamPromptOpen(true)
+      }
+    } else {
+      setSnapCamPromptOpen(false)
+    }
+  }, [snapOpen, refreshRemoteTracks])
+
   // Keyboard shortcuts (Space: Watch Together Play/Pause, Esc: close active overlay, M: Mic, V: Camera, ?: Help)
   useEffect(() => {
     function onKeyDown(e) {
@@ -982,6 +999,7 @@ export default function App() {
         return
       }
       if (e.key === 'Escape') {
+        if (snapCamPromptOpen) { setSnapCamPromptOpen(false); return }
         if (feedbackOpen) { setFeedbackOpen(false); return }
         if (shortcutsOpen) { setShortcutsOpen(false); return }
         if (snapOpen) { socketRef.current?.emit('snap-stop', { room: roomCode }); return }
@@ -2344,40 +2362,55 @@ export default function App() {
       ref={togetherRootRef}
       className={`room-layout ${togetherOpen ? 'together-expanded' : ''} ${togetherOpen && togetherFullscreen ? 'together-fullscreen' : ''}`}
     >
-      {togetherState?.pendingRequest && (
-        <div className="ts-global-banner ts-inner-banner" role="status">
-          <span>
-            <b>{togetherState.pendingRequest.requesterName}</b> wants to start Together Space (<b>{togetherState.pendingRequest.tab}</b>). Everyone must approve.
-          </span>
-          {togetherState.pendingRequest.approversNeeded?.includes(socketRef.current?.id) &&
-            !togetherState.pendingRequest.approvals?.[socketRef.current?.id] && (
-            <div className="ts-banner-btns">
-              <button
-                type="button"
-                className="primary"
-                onClick={() => socketRef.current?.emit('together-respond', {
-                  room: roomCode,
-                  requestId: togetherState.pendingRequest.id,
-                  allow: true,
-                })}
-              >
-                Allow
-              </button>
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => socketRef.current?.emit('together-respond', {
-                  room: roomCode,
-                  requestId: togetherState.pendingRequest.id,
-                  allow: false,
-                })}
-              >
-                Deny
-              </button>
+      {togetherState?.pendingRequest && (() => {
+        const req = togetherState.pendingRequest
+        const needsMyResponse =
+          req.approversNeeded?.includes(socketRef.current?.id) &&
+          !req.approvals?.[socketRef.current?.id]
+        if (needsMyResponse) {
+          return (
+            <div className="ts-approval-overlay" role="dialog" aria-modal="true" aria-label="Together Space invitation">
+              <div className="ts-approval-card">
+                <h3>Together Space Request</h3>
+                <p>
+                  <b>{req.requesterName}</b> wants to start Together Space (<b>{req.tab}</b>). Everyone must approve.
+                </p>
+                <div className="ts-approval-actions">
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => socketRef.current?.emit('together-respond', {
+                      room: roomCode,
+                      requestId: req.id,
+                      allow: true,
+                    })}
+                  >
+                    Allow
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => socketRef.current?.emit('together-respond', {
+                      room: roomCode,
+                      requestId: req.id,
+                      allow: false,
+                    })}
+                  >
+                    Deny
+                  </button>
+                </div>
+              </div>
             </div>
-          )}
-        </div>
-      )}
+          )
+        }
+        return (
+          <div className="ts-global-banner ts-inner-banner" role="status">
+            <span>
+              <b>{req.requesterName}</b> wants to start Together Space (<b>{req.tab}</b>). Waiting for everyone's approval…
+            </span>
+          </div>
+        )
+      })()}
       {snapState?.pendingRequest && (
         <div className="ts-global-banner ts-inner-banner" role="status">
           <span>
@@ -3146,13 +3179,51 @@ export default function App() {
         ).values()
       )}
       remoteStreams={remoteStreams}
+      remoteAvatars={remoteAvatars}
       localVideoRef={videoRef}
-      localStream={streamRef.current}
+      localStream={streamRef.current || localStream}
+      localAvatarStream={avatarStreamRef.current}
+      localAvatarId={avatarId}
+      localParams={localParams}
       displayMode={displayMode}
       snapState={snapState}
       onEmit={(event, payload) => socketRef.current?.emit(event, payload)}
       onClose={() => setSnapOpen(false)}
     />
+    {snapOpen && snapCamPromptOpen && (
+      <div className="ts-approval-overlay" role="dialog" aria-modal="true" aria-label="Enable live camera for Photo Booth">
+        <div className="ts-approval-card">
+          <h3>Switch to Live Camera? 📸</h3>
+          <p>
+            {!cameraOn && displayMode === 'avatar'
+              ? 'Your camera is off and you are in Living Avatar mode. Turn on your camera and switch to Live Camera for the Photo Booth?'
+              : !cameraOn
+                ? 'Your camera is currently off. Turn on your camera for the Photo Booth?'
+                : 'You are in Living Avatar mode. Switch to Live Camera (Direct Face) for the Photo Booth?'}
+          </p>
+          <div className="ts-approval-actions">
+            <button
+              type="button"
+              className="primary"
+              onClick={() => {
+                if (modeRef.current !== 'face') chooseMode('face')
+                if (!cameraOnRef.current) toggleCamera()
+                setSnapCamPromptOpen(false)
+              }}
+            >
+              Okay, Turn On
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => setSnapCamPromptOpen(false)}
+            >
+              Keep Current
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
     {scubaLoading && (
       <div className="scuba-loader-overlay" role="dialog" aria-label="Entering room">
         <div className="scuba-loader-card">

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Camera, Download, Edit3, Redo2, RotateCcw, RotateCw, Sparkles, Timer, Trash2, Undo2, VideoOff, X } from 'lucide-react'
+import Avatar, { NEUTRAL } from './Avatar.jsx'
 
 const TEMPLATE_CATEGORIES = ['All', 'Classic Strips', 'Studio', 'Filter Booths', 'Special Formats']
 
@@ -221,10 +222,14 @@ export default function SnapTogether({
   myName,
   cameraOn = true,
   remoteCameraStates = {},
+  remoteAvatars = {},
   participants,
   remoteStreams,
   localVideoRef,
   localStream,
+  localAvatarStream,
+  localAvatarId = 'kai',
+  localParams = NEUTRAL,
   displayMode,
   snapState,
   onEmit,
@@ -347,17 +352,20 @@ export default function SnapTogether({
   useEffect(() => {
     const el = localPreviewVideoRef.current
     if (!el) return
-    const stream = cameraOn ? (localStream || localVideoRef?.current?.srcObject || null) : null
+    const stream =
+      displayMode === 'avatar'
+        ? (localAvatarStream || null)
+        : (cameraOn ? (localStream || localVideoRef?.current?.srcObject || null) : null)
     if (stream) {
       if (el.srcObject !== stream) el.srcObject = stream
       el.play?.().catch(() => {})
     } else {
       el.srcObject = null
     }
-  }, [localStream, localVideoRef, open, displayMode, cameraOn])
+  }, [localStream, localAvatarStream, localVideoRef, open, displayMode, cameraOn])
 
   // Capture ONE group photograph containing all consenting participants at the exact current moment
-  function captureSingleGroupFrame() {
+  async function captureSingleGroupFrame() {
     const count = Math.min(4, Math.max(1, peopleList.length))
     const frameCanvas = document.createElement('canvas')
     frameCanvas.width = 960
@@ -371,8 +379,10 @@ export default function SnapTogether({
     const subRows = Math.ceil(count / subCols)
     const subW = frameCanvas.width / subCols
     const subH = frameCanvas.height / subRows
+    const serializer = new XMLSerializer()
 
-    peopleList.slice(0, 4).forEach((p, idx) => {
+    for (let idx = 0; idx < Math.min(4, peopleList.length); idx++) {
+      const p = peopleList[idx]
       const sc = idx % subCols
       const sr = Math.floor(idx / subCols)
       const px = sc * subW
@@ -380,11 +390,24 @@ export default function SnapTogether({
       const tileEl = previewTileRefs.current[p.id || p.name]
       const videoEl = tileEl?.querySelector?.('video')
       const canvasEl = tileEl?.querySelector?.('canvas')
+      const svgEl = tileEl?.querySelector?.('svg.avatar-svg') || tileEl?.querySelector?.('svg')
 
       if (videoEl && videoEl.readyState >= 2 && videoEl.videoWidth > 0 && videoEl.srcObject) {
-        drawCoverImage(ctx, videoEl, px, py, subW, subH, !!p.isMe)
+        drawCoverImage(ctx, videoEl, px, py, subW, subH, Boolean(p.isMe && displayMode !== 'avatar'))
       } else if (canvasEl && canvasEl.width > 0) {
         drawCoverImage(ctx, canvasEl, px, py, subW, subH, false)
+      } else if (svgEl) {
+        const svgMarkup = serializer.serializeToString(svgEl)
+        const svgBlob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' })
+        const svgUrl = URL.createObjectURL(svgBlob)
+        const svgImg = await loadImage(svgUrl)
+        URL.revokeObjectURL(svgUrl)
+        ctx.fillStyle = '#251a2b'
+        ctx.fillRect(px, py, subW, subH)
+        if (svgImg) {
+          const padSize = Math.min(subW, subH) * 0.85
+          ctx.drawImage(svgImg, px + (subW - padSize) / 2, py + (subH - padSize) / 2, padSize, padSize)
+        }
       } else {
         ctx.fillStyle = '#251a2b'
         ctx.fillRect(px, py, subW, subH)
@@ -403,7 +426,7 @@ export default function SnapTogether({
       ctx.font = '600 13px system-ui, sans-serif'
       ctx.textAlign = 'left'
       ctx.fillText((p.name || 'Guest').slice(0, 18), px + 16, py + subH - 17)
-    })
+    }
 
     return frameCanvas.toDataURL('image/png')
   }
@@ -516,7 +539,7 @@ export default function SnapTogether({
     setJustCapturedMsg(`Photo ${slotIndex + 1} of ${totalSlots} captured! ✓`)
     setTimeout(() => setJustCapturedMsg(''), 700)
 
-    const frameUrl = captureSingleGroupFrame()
+    const frameUrl = await captureSingleGroupFrame()
     setLastCapturedIdx(slotIndex)
     setCapturedSlots((prev) => {
       const next = Array.from({ length: activeTemplate.slots }, (_, i) => prev[i] || null)
@@ -819,10 +842,15 @@ export default function SnapTogether({
                   <div className={`snap-participants-grid count-${Math.min(4, peopleList.length)}`}>
                     {peopleList.map((p) => {
                       const remoteVideo = !p.isMe ? findRemoteVideoStream(p) : null
+                      const hasLiveRemoteVideo = Boolean(
+                        remoteVideo?.stream &&
+                        remoteVideo.stream.getVideoTracks().some((t) => t.readyState === 'live')
+                      )
+                      const remoteAvatar = !p.isMe ? remoteAvatars?.[p.id] : null
                       const remoteCamOff =
                         !p.isMe &&
+                        !hasLiveRemoteVideo &&
                         (remoteCameraStates?.[p.id] === false || remoteCameraStates?.[p.name] === false)
-                      const showRemoteVideo = Boolean(remoteVideo?.stream) && !remoteCamOff
 
                       return (
                         <div
@@ -833,7 +861,15 @@ export default function SnapTogether({
                           className="snap-tile"
                         >
                           {p.isMe ? (
-                            cameraOn ? (
+                            displayMode === 'avatar' ? (
+                              localAvatarStream ? (
+                                <video ref={localPreviewVideoRef} autoPlay playsInline muted className="snap-tile-video" />
+                              ) : (
+                                <div className="snap-tile-avatar">
+                                  <Avatar avatarId={localAvatarId} params={localParams || NEUTRAL} />
+                                </div>
+                              )
+                            ) : cameraOn ? (
                               <video ref={localPreviewVideoRef} autoPlay playsInline muted className="snap-tile-video mirror" />
                             ) : (
                               <div className="snap-tile-placeholder">
@@ -841,8 +877,12 @@ export default function SnapTogether({
                                 <span>Camera off</span>
                               </div>
                             )
-                          ) : showRemoteVideo ? (
+                          ) : hasLiveRemoteVideo ? (
                             <RemoteStreamVideo stream={remoteVideo.stream} className="snap-tile-video" />
+                          ) : remoteAvatar?.mode === 'avatar' ? (
+                            <div className="snap-tile-avatar">
+                              <Avatar avatarId={remoteAvatar.avatarId} params={remoteAvatar.p || NEUTRAL} />
+                            </div>
                           ) : (
                             <div className="snap-tile-placeholder">
                               <span>{(p.name || 'G').slice(0, 1).toUpperCase()}</span>
