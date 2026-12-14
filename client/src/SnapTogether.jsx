@@ -211,6 +211,9 @@ export default function SnapTogether({
   const [undoStack, setUndoStack] = useState([])
   const [redoStack, setRedoStack] = useState([])
   const [editedDataUrl, setEditedDataUrl] = useState(null)
+  const [selectedStickerId, setSelectedStickerId] = useState(null)
+  const [draggingSticker, setDraggingSticker] = useState(null)
+  const editorStageRef = useRef(null)
 
   const previewTileRefs = useRef({})
   const localPreviewVideoRef = useRef(null)
@@ -537,10 +540,16 @@ export default function SnapTogether({
 
       ctx.filter = 'none'
       editor.stickers.forEach((st) => {
-        ctx.font = `${st.size || 54}px system-ui, sans-serif`
+        const sx = ((draggingSticker?.id === st.id ? draggingSticker.x : st.x) / 100) * canvas.width
+        const sy = ((draggingSticker?.id === st.id ? draggingSticker.y : st.y) / 100) * canvas.height
+        ctx.save()
+        ctx.translate(sx, sy)
+        ctx.rotate(((st.rotation || 0) * Math.PI) / 180)
+        ctx.font = `${st.size || 56}px system-ui, sans-serif`
         ctx.textAlign = 'center'
         ctx.textBaseline = 'middle'
-        ctx.fillText(st.emoji, (st.x / 100) * canvas.width, (st.y / 100) * canvas.height)
+        ctx.fillText(st.emoji, 0, 0)
+        ctx.restore()
       })
 
       ctx.fillStyle = frame.text
@@ -551,7 +560,7 @@ export default function SnapTogether({
       setEditedDataUrl(canvas.toDataURL('image/png'))
     }
     img.src = capturedImage
-  }, [capturedImage, editor, editing])
+  }, [capturedImage, editor, editing, draggingSticker])
 
   if (!open) return null
 
@@ -572,18 +581,40 @@ export default function SnapTogether({
   }
 
   function addSticker(emoji) {
+    const id = `${Date.now()}_${Math.random()}`
     commitEditor((prev) => ({
       ...prev,
       stickers: [
         ...prev.stickers,
         {
-          id: `${Date.now()}_${Math.random()}`,
+          id,
           emoji,
           x: 20 + ((prev.stickers.length * 17) % 60),
           y: 20 + ((prev.stickers.length * 13) % 60),
           size: 56,
+          rotation: 0,
         },
       ],
+    }))
+    setSelectedStickerId(id)
+  }
+
+  function handleStickerPointerMove(e) {
+    if (!draggingSticker || !editorStageRef.current) return
+    const rect = editorStageRef.current.getBoundingClientRect()
+    if (!rect.width || !rect.height) return
+    const x = Math.min(96, Math.max(4, ((e.clientX - rect.left) / rect.width) * 100))
+    const y = Math.min(96, Math.max(4, ((e.clientY - rect.top) / rect.height) * 100))
+    setDraggingSticker((prev) => (prev ? { ...prev, x, y } : null))
+  }
+
+  function handleStickerPointerUp() {
+    if (!draggingSticker) return
+    const { id, x, y } = draggingSticker
+    setDraggingSticker(null)
+    commitEditor((prev) => ({
+      ...prev,
+      stickers: prev.stickers.map((s) => (s.id === id ? { ...s, x, y } : s)),
     }))
   }
 
@@ -876,7 +907,41 @@ export default function SnapTogether({
           ) : (
             <div className="snap-editor-grid">
               <div className="snap-editor-canvas-wrap">
-                <canvas ref={editorCanvasRef} className="snap-editor-canvas" />
+                <div
+                  ref={editorStageRef}
+                  className="snap-editor-stage"
+                  onPointerMove={handleStickerPointerMove}
+                  onPointerUp={handleStickerPointerUp}
+                  onPointerCancel={handleStickerPointerUp}
+                >
+                  <canvas ref={editorCanvasRef} className="snap-editor-canvas" />
+                  <div className="snap-sticker-overlay">
+                    {editor.stickers.map((st) => {
+                      const left = draggingSticker?.id === st.id ? draggingSticker.x : st.x
+                      const top = draggingSticker?.id === st.id ? draggingSticker.y : st.y
+                      return (
+                        <div
+                          key={st.id}
+                          role="button"
+                          tabIndex={0}
+                          className={`snap-sticker-handle ${selectedStickerId === st.id ? 'selected' : ''}`}
+                          style={{
+                            left: `${left}%`,
+                            top: `${top}%`,
+                            transform: `translate(-50%, -50%) rotate(${st.rotation || 0}deg)`,
+                          }}
+                          onPointerDown={(e) => {
+                            e.preventDefault()
+                            e.currentTarget.setPointerCapture?.(e.pointerId)
+                            setSelectedStickerId(st.id)
+                            setDraggingSticker({ id: st.id, x: st.x, y: st.y })
+                          }}
+                          title="Drag to move sticker"
+                        />
+                      )
+                    })}
+                  </div>
+                </div>
                 <div className="snap-editor-bottom-actions">
                   <button type="button" className="secondary" onClick={() => setEditing(false)}>
                     Back to Preview
@@ -943,10 +1008,66 @@ export default function SnapTogether({
                       </div>
                     ))}
                     {editor.stickers.length > 0 && (
-                      <button type="button" className="secondary" onClick={() => commitEditor({ stickers: [] })}>
+                      <button type="button" className="secondary" onClick={() => { setSelectedStickerId(null); commitEditor({ stickers: [] }) }}>
                         Clear Stickers ({editor.stickers.length})
                       </button>
                     )}
+                    {(() => {
+                      const sel = editor.stickers.find((s) => s.id === selectedStickerId)
+                      if (!sel) return editor.stickers.length > 0 ? <small className="snap-sticker-hint">Tip: Drag any sticker on the photo to move it, or tap it to resize/rotate/delete.</small> : null
+                      return (
+                        <div className="snap-sticker-inspector">
+                          <div className="snap-sticker-inspector-head">
+                            <span>Selected: {sel.emoji}</span>
+                            <button
+                              type="button"
+                              className="secondary"
+                              onClick={() => {
+                                setSelectedStickerId(null)
+                                commitEditor((prev) => ({
+                                  ...prev,
+                                  stickers: prev.stickers.filter((s) => s.id !== sel.id),
+                                }))
+                              }}
+                            >
+                              <Trash2 size={12} /> Delete
+                            </button>
+                          </div>
+                          <label className="snap-slider-row">
+                            <span>Sticker Size ({sel.size || 56}px)</span>
+                            <input
+                              type="range"
+                              min="24"
+                              max="140"
+                              value={sel.size || 56}
+                              onChange={(e) => {
+                                const size = Number(e.target.value)
+                                commitEditor((prev) => ({
+                                  ...prev,
+                                  stickers: prev.stickers.map((s) => (s.id === sel.id ? { ...s, size } : s)),
+                                }))
+                              }}
+                            />
+                          </label>
+                          <label className="snap-slider-row">
+                            <span>Sticker Rotate ({sel.rotation || 0}°)</span>
+                            <input
+                              type="range"
+                              min="-180"
+                              max="180"
+                              value={sel.rotation || 0}
+                              onChange={(e) => {
+                                const rotation = Number(e.target.value)
+                                commitEditor((prev) => ({
+                                  ...prev,
+                                  stickers: prev.stickers.map((s) => (s.id === sel.id ? { ...s, rotation } : s)),
+                                }))
+                              }}
+                            />
+                          </label>
+                        </div>
+                      )
+                    })()}
                   </div>
                 </div>
 

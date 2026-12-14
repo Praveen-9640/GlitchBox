@@ -26,6 +26,11 @@ export const WEBSITE_THEMES = [
     name: 'Midnight Sakura',
     swatches: ['#0B132B', '#FF7EB6', '#6FFFE9'],
   },
+  {
+    id: 'rose-blush',
+    name: 'Rose Blush',
+    swatches: ['#FFF0F5', '#F4A7C5', '#D94F91'],
+  },
 ]
 
 export function getSavedTheme() {

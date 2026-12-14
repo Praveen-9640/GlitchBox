@@ -36,6 +36,8 @@ export function useLiveKit(roomCode, name, socketRef) {
   const [localScreenStream, setLocalScreenStream] = useState(null)
   const [remoteStreams, setRemoteStreams] = useState([])
   const [remoteCameraStates, setRemoteCameraStates] = useState({})
+  const [activeSpeakerIds, setActiveSpeakerIds] = useState([])
+  const speakerHoldTimerRef = useRef(null)
   const screenShareTracksRef = useRef([])
   const [liveKitError, setLiveKitError] = useState(null)
   const [isConnected, setIsConnected] = useState(false)
@@ -403,6 +405,22 @@ export function useLiveKit(roomCode, name, socketRef) {
         console.log('Local track unpublished:', publication.trackSid)
       })
 
+      room.on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
+        if (!isMountedRef.current) return
+        const ids = (speakers || []).map((s) => s.identity).filter(Boolean)
+        if (speakerHoldTimerRef.current) {
+          clearTimeout(speakerHoldTimerRef.current)
+          speakerHoldTimerRef.current = null
+        }
+        if (ids.length > 0) {
+          setActiveSpeakerIds(ids)
+        } else {
+          speakerHoldTimerRef.current = setTimeout(() => {
+            if (isMountedRef.current) setActiveSpeakerIds([])
+          }, 450)
+        }
+      })
+
       // Connect to the LiveKit server URL returned by the trusted backend
       try {
         await room.connect(livekitUrl, token, {
@@ -726,6 +744,7 @@ export function useLiveKit(roomCode, name, socketRef) {
     localScreenStream,
     remoteStreams,
     remoteCameraStates,
+    activeSpeakerIds,
     liveKitError,
     isConnected,
     connectionStatus,

@@ -35,7 +35,138 @@ const corsOptions = {
 
 const app = express()
 app.use(cors(corsOptions))
+app.use(express.json({ limit: '64kb' }))
 app.get('/health', (_, res) => res.json({ ok: true, service: 'faceplay-signaling' }))
+
+// YouTube Data API search & related videos (requires YOUTUBE_API_KEY env var)
+app.get('/api/youtube/search', async (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : ''
+  if (!q) return res.status(400).json({ ok: false, error: 'Search query q is required.' })
+  const apiKey = (process.env.YOUTUBE_API_KEY || '').trim()
+  if (!apiKey) {
+    return res.status(503).json({
+      ok: false,
+      configured: false,
+      error: 'YouTube search is not configured on the backend (missing YOUTUBE_API_KEY environment variable).',
+      items: [],
+    })
+  }
+  try {
+    const url = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&maxResults=8&q=${encodeURIComponent(q)}&key=${encodeURIComponent(apiKey)}`
+    const r = await fetch(url)
+    const data = await r.json()
+    if (!r.ok) {
+      return res.status(502).json({
+        ok: false,
+        configured: true,
+        error: data?.error?.message || 'YouTube Data API request failed.',
+        items: [],
+      })
+    }
+    const items = (data.items || [])
+      .filter((it) => it?.id?.videoId)
+      .map((it) => ({
+        videoId: it.id.videoId,
+        title: it.snippet?.title || 'YouTube Video',
+        channelTitle: it.snippet?.channelTitle || 'YouTube',
+        thumbnail: it.snippet?.thumbnails?.medium?.url || it.snippet?.thumbnails?.default?.url || '',
+      }))
+    return res.json({ ok: true, configured: true, items })
+  } catch (err) {
+    return res.status(500).json({ ok: false, configured: true, error: 'Failed to query YouTube search.', items: [] })
+  }
+})
+
+app.get('/api/youtube/related', async (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : ''
+  const videoId = typeof req.query.videoId === 'string' ? req.query.videoId.trim().slice(0, 32) : ''
+  const apiKey = (process.env.YOUTUBE_API_KEY || '').trim()
+  if (!apiKey) {
+    return res.status(503).json({
+      ok: false,
+      configured: false,
+      error: 'Related videos require YOUTUBE_API_KEY configured on the backend.',
+      items: [],
+    })
+  }
+  try {
+    const queryText = q || videoId || 'music mix'
+    const url = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&maxResults=6&q=${encodeURIComponent(queryText)}&key=${encodeURIComponent(apiKey)}`
+    const r = await fetch(url)
+    const data = await r.json()
+    if (!r.ok) return res.status(502).json({ ok: false, configured: true, items: [] })
+    const items = (data.items || [])
+      .filter((it) => it?.id?.videoId && it.id.videoId !== videoId)
+      .slice(0, 5)
+      .map((it) => ({
+        videoId: it.id.videoId,
+        title: it.snippet?.title || 'YouTube Video',
+        channelTitle: it.snippet?.channelTitle || 'YouTube',
+        thumbnail: it.snippet?.thumbnails?.medium?.url || it.snippet?.thumbnails?.default?.url || '',
+      }))
+    return res.json({ ok: true, configured: true, items })
+  } catch {
+    return res.status(500).json({ ok: false, configured: true, items: [] })
+  }
+})
+
+// Feedback submission endpoint (requires RESEND_API_KEY and FEEDBACK_TO_EMAIL)
+app.post('/api/feedback', async (req, res) => {
+  const rating = Number(req.body?.rating)
+  const message = typeof req.body?.message === 'string' ? req.body.message.trim().slice(0, 2000) : ''
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 48) : 'Anonymous'
+  const roomCode = typeof req.body?.roomCode === 'string' ? req.body.roomCode.trim().slice(0, 24) : ''
+
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+    return res.status(400).json({ ok: false, error: 'Please select a star rating between 1 and 5.' })
+  }
+  if (!message) {
+    return res.status(400).json({ ok: false, error: 'Please enter your feedback message.' })
+  }
+
+  const resendKey = (process.env.RESEND_API_KEY || '').trim()
+  const toEmail = (process.env.FEEDBACK_TO_EMAIL || '').trim()
+  const fromEmail = (process.env.FEEDBACK_FROM_EMAIL || 'FacePlay Feedback <onboarding@resend.dev>').trim()
+
+  const missing = []
+  if (!resendKey) missing.push('RESEND_API_KEY')
+  if (!toEmail) missing.push('FEEDBACK_TO_EMAIL')
+  if (missing.length > 0) {
+    return res.status(503).json({
+      ok: false,
+      configured: false,
+      missing,
+      error: `Email delivery is not configured on the backend. Missing environment variable(s): ${missing.join(', ')}.`,
+    })
+  }
+
+  try {
+    const emailRes = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [toEmail],
+        subject: `FacePlay Feedback (${rating}/5 ★) from ${name}`,
+        text: `Rating: ${rating}/5\nFrom: ${name}\nRoom: ${roomCode || 'Home'}\n\nFeedback:\n${message}`,
+      }),
+    })
+    if (!emailRes.ok) {
+      const errBody = await emailRes.json().catch(() => ({}))
+      return res.status(502).json({
+        ok: false,
+        configured: true,
+        error: errBody?.message || 'Email provider rejected the feedback delivery.',
+      })
+    }
+    return res.json({ ok: true, message: 'Thanks for making FacePlay better! 💛' })
+  } catch {
+    return res.status(500).json({ ok: false, configured: true, error: 'Failed to send feedback email.' })
+  }
+})
 app.get('/api/livekit/token', async (req, res) => {
   try {
     const room = typeof req.query.room === 'string' ? req.query.room.trim() : ''
@@ -247,7 +378,12 @@ io.on('connection', (socket) => {
     })
 
     if (roomTogether.has(room)) {
-      socket.emit('together-state', roomTogether.get(room))
+      const tState = roomTogether.get(room)
+      const liveTime =
+        tState.playing && typeof tState.currentTime === 'number' && tState.updatedAt
+          ? Math.round((tState.currentTime + (Date.now() - tState.updatedAt) / 1000) * 10) / 10
+          : tState.currentTime
+      socket.emit('together-state', { ...tState, currentTime: liveTime })
     }
     if (roomSnap.has(room)) {
       socket.emit('snap-state', roomSnap.get(room))
@@ -468,12 +604,15 @@ io.on('connection', (socket) => {
       volume: clean.volume !== undefined ? clean.volume : current.volume,
       title: clean.title !== undefined ? clean.title : current.title,
       artist: clean.artist !== undefined ? clean.artist : current.artist,
+      updatedAt: Date.now(),
+      syncSeq: (current.syncSeq || 0) + 1,
+      lastActionBy: socket.data.name,
     }
     roomTogether.set(room, next)
     io.to(room).emit('together-state', next)
   })
 
-  // Global Play / Pause / Seek for Watch Together & Listen Together
+  // Global Play / Pause / Seek / Video Change for Watch Together & Listen Together
   socket.on('together-playback', (data) => {
     const room = socket.data.room
     if (!room || data?.room !== room) return
@@ -491,11 +630,78 @@ io.on('connection', (socket) => {
 
     const next = {
       ...current,
+      url: clean.url !== undefined ? clean.url : current.url,
+      title: clean.title !== undefined ? clean.title : current.title,
       playing: nextPlaying,
       currentTime: nextTime,
       volume: clean.volume !== undefined ? clean.volume : current.volume,
+      updatedAt: Date.now(),
+      syncSeq: (current.syncSeq || 0) + 1,
+      lastActionBy: socket.data.name,
       lastNotice: notice,
     }
+    roomTogether.set(room, next)
+    io.to(room).emit('together-state', next)
+  })
+
+  // Shared YouTube search state across participants
+  socket.on('together-search', (data) => {
+    const room = socket.data.room
+    if (!room || data?.room !== room) return
+    const current = roomTogether.get(room)
+    if (!current || !current.active) return
+    const query = typeof data.query === 'string' ? data.query.trim().slice(0, 120) : ''
+    const items = Array.isArray(data.items)
+      ? data.items.slice(0, 8).map((it) => ({
+          videoId: typeof it?.videoId === 'string' ? it.videoId.slice(0, 32) : '',
+          title: typeof it?.title === 'string' ? it.title.slice(0, 140) : '',
+          channelTitle: typeof it?.channelTitle === 'string' ? it.channelTitle.slice(0, 80) : '',
+          thumbnail: typeof it?.thumbnail === 'string' ? it.thumbnail.slice(0, 300) : '',
+        })).filter((it) => it.videoId)
+      : []
+    const next = {
+      ...current,
+      searchState: { query, items, searchedBy: socket.data.name, updatedAt: Date.now() },
+    }
+    roomTogether.set(room, next)
+    io.to(room).emit('together-state', next)
+  })
+
+  // Controller handoff request & approval
+  socket.on('together-request-control', (data) => {
+    const room = socket.data.room
+    if (!room || data?.room !== room) return
+    const current = roomTogether.get(room)
+    if (!current || !current.active || current.hostId === socket.id) return
+    const next = {
+      ...current,
+      controlRequest: { requesterId: socket.id, requesterName: socket.data.name },
+      lastNotice: `${socket.data.name} requested playback control.`,
+    }
+    roomTogether.set(room, next)
+    io.to(room).emit('together-state', next)
+  })
+
+  socket.on('together-grant-control', (data) => {
+    const room = socket.data.room
+    if (!room || data?.room !== room) return
+    const current = roomTogether.get(room)
+    if (!current || !current.active || current.hostId !== socket.id) return
+    const req = current.controlRequest
+    if (!req) return
+    const next = data.allow
+      ? {
+          ...current,
+          hostId: req.requesterId,
+          hostName: req.requesterName,
+          controlRequest: null,
+          lastNotice: `${req.requesterName} is now controlling playback.`,
+        }
+      : {
+          ...current,
+          controlRequest: null,
+          lastNotice: `${socket.data.name} kept playback control.`,
+        }
     roomTogether.set(room, next)
     io.to(room).emit('together-state', next)
   })

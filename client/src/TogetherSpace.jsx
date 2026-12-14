@@ -1,9 +1,34 @@
 import React, { useEffect, useRef, useState } from 'react'
 import {
   Globe, Tv, Music, Gamepad2, MonitorUp, Play, Pause, Volume2,
-  Shield, Hand, Maximize2, Minimize2, ArrowLeft, RotateCcw, FastForward, AlertCircle
+  Shield, Hand, Maximize2, Minimize2, ArrowLeft, RotateCcw, FastForward, AlertCircle, Search, ExternalLink
 } from 'lucide-react'
 import MultiplayerGames from './MultiplayerGames.jsx'
+import { getBackendUrl } from './config.js'
+
+const YOUTUBE_DEMO_URL = 'https://www.youtube.com/watch?v=a3VDjyTWywc&list=RDa3VDjyTWywc&start_radio=1'
+const YOUTUBE_DEMO_ID = 'a3VDjyTWywc'
+const YOUTUBE_DEMO_START = 29
+
+function extractYouTubeId(raw) {
+  if (!raw || typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
+  try {
+    const u = new URL(withProto)
+    const host = u.hostname.toLowerCase()
+    if (host.includes('youtube.com')) {
+      if (u.searchParams.get('v')) return u.searchParams.get('v')
+      if (u.pathname.startsWith('/shorts/') || u.pathname.startsWith('/embed/')) {
+        return u.pathname.split('/')[2] || null
+      }
+    }
+    if (host === 'youtu.be') {
+      return u.pathname.slice(1).split('/')[0] || null
+    }
+  } catch {}
+  return null
+}
 
 function toEmbedUrl(raw) {
   if (!raw || typeof raw !== 'string') return ''
@@ -13,23 +38,33 @@ function toEmbedUrl(raw) {
   try {
     const u = new URL(withProto)
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
-    const host = u.hostname.toLowerCase()
-    if (host.includes('youtube.com')) {
-      const v = u.searchParams.get('v')
-      if (v) return `https://www.youtube.com/embed/${v}?enablejsapi=1&rel=0`
-      if (u.pathname.startsWith('/shorts/')) {
-        const id = u.pathname.split('/')[2]
-        if (id) return `https://www.youtube.com/embed/${id}?enablejsapi=1&rel=0`
-      }
-    }
-    if (host === 'youtu.be') {
-      const id = u.pathname.slice(1)
-      if (id) return `https://www.youtube.com/embed/${id}?enablejsapi=1&rel=0`
-    }
+    const ytId = extractYouTubeId(trimmed)
+    if (ytId) return `https://www.youtube.com/embed/${ytId}?enablejsapi=1&rel=0`
     return u.toString()
   } catch {
     return null
   }
+}
+
+let ytApiPromise = null
+function loadYouTubeIframeAPI() {
+  if (typeof window === 'undefined') return Promise.resolve(null)
+  if (window.YT?.Player) return Promise.resolve(window.YT)
+  if (ytApiPromise) return ytApiPromise
+  ytApiPromise = new Promise((resolve) => {
+    const existing = document.querySelector('script[src="https://www.youtube.com/iframe_api"]')
+    const prevReady = window.onYouTubeIframeAPIReady
+    window.onYouTubeIframeAPIReady = () => {
+      prevReady?.()
+      resolve(window.YT)
+    }
+    if (!existing) {
+      const tag = document.createElement('script')
+      tag.src = 'https://www.youtube.com/iframe_api'
+      document.head.appendChild(tag)
+    }
+  })
+  return ytApiPromise
 }
 
 const PRESET_URLS = {
@@ -38,8 +73,13 @@ const PRESET_URLS = {
     { label: 'Archive.org', url: 'https://archive.org' },
   ],
   watch: [
-    { label: 'Big Buck Bunny (MP4)', url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4', title: 'Big Buck Bunny' },
-    { label: 'YouTube Demo', url: 'https://www.youtube.com/watch?v=aqz-KE-bpKQ', title: 'YouTube Demo' },
+    {
+      label: 'YouTube Demo',
+      url: YOUTUBE_DEMO_URL,
+      videoId: YOUTUBE_DEMO_ID,
+      startSeconds: YOUTUBE_DEMO_START,
+      title: 'YouTube Demo',
+    },
   ],
   listen: [
     { label: 'SoundHelix Track 1', url: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3', title: 'SoundHelix Song 1', artist: 'SoundHelix' },
@@ -68,44 +108,221 @@ export default function TogetherSpace({
   const [urlError, setUrlError] = useState('')
   const [screenNotice, setScreenNotice] = useState('')
   const [localVol, setLocalVol] = useState(togetherState?.volume ?? 1)
+  const [ytSearchQuery, setYtSearchQuery] = useState('')
+  const [ytSearching, setYtSearching] = useState(false)
+  const [ytSearchError, setYtSearchError] = useState('')
+  const [ytRelated, setYtRelated] = useState([])
+  const [ytEmbedError, setYtEmbedError] = useState(null)
+
   const iframeRef = useRef(null)
+  const ytContainerRef = useRef(null)
+  const ytStageWrapRef = useRef(null)
+  const ytPlayerRef = useRef(null)
+  const ytLastVideoIdRef = useRef(null)
+  const ytExpectedTimeRef = useRef(0)
+  const remoteSyncLockRef = useRef(false)
+  const remoteSyncTimerRef = useRef(null)
+
   const screenVideoRef = useRef(null)
   const screenAudioRef = useRef(null)
   const mediaVideoRef = useRef(null)
   const mediaAudioRef = useRef(null)
   const syncingRef = useRef(false)
+  const latestStateRef = useRef(togetherState)
+  latestStateRef.current = togetherState
 
   const activeTab = togetherState?.tab || 'browse'
   const isHost = Boolean(togetherState?.hostId && togetherState.hostId === myId)
   const stopReq = togetherState?.stopRequest
+  const controlReq = togetherState?.controlRequest
   const embedUrl = toEmbedUrl(togetherState?.url || '')
+  const ytVideoId = extractYouTubeId(togetherState?.url || '')
   const isDirectAudio = Boolean(embedUrl && /\.(mp3|wav|ogg|m4a)(\?|$)/i.test(embedUrl))
   const isDirectVideo = Boolean(embedUrl && /\.(mp4|webm|ogv)(\?|$)/i.test(embedUrl))
-  const isYouTube = Boolean(embedUrl && embedUrl.includes('youtube.com/embed/'))
+  const isYouTube = Boolean(ytVideoId && togetherState?.mode !== 'screen')
 
   useEffect(() => {
     if (togetherState?.url !== undefined) setUrlInput(togetherState.url)
   }, [togetherState?.url])
 
-  // Sync YouTube iframe play/pause/seek/volume
+  function lockRemoteSync(ms = 700) {
+    remoteSyncLockRef.current = true
+    if (remoteSyncTimerRef.current) clearTimeout(remoteSyncTimerRef.current)
+    remoteSyncTimerRef.current = setTimeout(() => {
+      remoteSyncLockRef.current = false
+    }, ms)
+  }
+
+  // Official YouTube IFrame Player API initialization & synchronization
   useEffect(() => {
-    const frame = iframeRef.current
-    if (!frame || !isYouTube) return
-    const cmd = togetherState?.playing ? 'playVideo' : 'pauseVideo'
-    try {
-      frame.contentWindow?.postMessage(JSON.stringify({ event: 'command', func: cmd, args: [] }), '*')
-      if (typeof togetherState?.currentTime === 'number' && togetherState.currentTime > 0) {
-        frame.contentWindow?.postMessage(
-          JSON.stringify({ event: 'command', func: 'seekTo', args: [togetherState.currentTime, true] }),
-          '*'
-        )
+    if (!isYouTube || !ytVideoId) {
+      if (ytPlayerRef.current) {
+        try { ytPlayerRef.current.destroy() } catch {}
+        ytPlayerRef.current = null
+        ytLastVideoIdRef.current = null
       }
-      frame.contentWindow?.postMessage(
-        JSON.stringify({ event: 'command', func: 'setVolume', args: [Math.round(localVol * 100)] }),
-        '*'
-      )
+      setYtEmbedError(null)
+      return
+    }
+
+    let cancelled = false
+    let driftInterval = null
+
+    loadYouTubeIframeAPI().then((YT) => {
+      if (cancelled || !YT?.Player || !ytContainerRef.current) return
+
+      const st = latestStateRef.current
+      const startSec = typeof st?.currentTime === 'number' ? Math.max(0, Math.floor(st.currentTime)) : 0
+
+      if (!ytPlayerRef.current) {
+        setYtEmbedError(null)
+        ytLastVideoIdRef.current = ytVideoId
+        ytExpectedTimeRef.current = startSec
+        ytPlayerRef.current = new YT.Player(ytContainerRef.current, {
+          videoId: ytVideoId,
+          width: '100%',
+          height: '100%',
+          playerVars: {
+            autoplay: st?.playing ? 1 : 0,
+            controls: 1,
+            rel: 0,
+            playsinline: 1,
+            start: startSec,
+            origin: window.location.origin,
+          },
+          events: {
+            onReady: (ev) => {
+              if (cancelled) return
+              lockRemoteSync(800)
+              try {
+                ev.target.setVolume(Math.round(localVol * 100))
+                if (startSec > 0) ev.target.seekTo(startSec, true)
+                if (latestStateRef.current?.playing) ev.target.playVideo()
+                else ev.target.pauseVideo()
+              } catch {}
+            },
+            onStateChange: (ev) => {
+              if (cancelled || remoteSyncLockRef.current) return
+              const state = ev.data
+              const cur = Number((ev.target?.getCurrentTime?.() || 0).toFixed(1))
+              ytExpectedTimeRef.current = cur
+              if (state === YT.PlayerState.PLAYING) {
+                socket?.emit('together-playback', {
+                  room: roomCode,
+                  action: 'play',
+                  playing: true,
+                  currentTime: cur,
+                })
+              } else if (state === YT.PlayerState.PAUSED) {
+                socket?.emit('together-playback', {
+                  room: roomCode,
+                  action: 'pause',
+                  playing: false,
+                  currentTime: cur,
+                })
+              }
+            },
+            onError: (ev) => {
+              if (cancelled) return
+              const code = ev?.data
+              setYtEmbedError(
+                `YouTube restricted embedding for this video (code ${code}). You can open it directly on YouTube.`
+              )
+            },
+          },
+        })
+      }
+
+      // Detect direct user seek on YouTube progress bar
+      driftInterval = setInterval(() => {
+        const player = ytPlayerRef.current
+        if (!player || remoteSyncLockRef.current || typeof player.getCurrentTime !== 'function') return
+        const cur = player.getCurrentTime()
+        const state = player.getPlayerState?.()
+        if (Math.abs(cur - ytExpectedTimeRef.current) > 2.5) {
+          ytExpectedTimeRef.current = cur
+          socket?.emit('together-playback', {
+            room: roomCode,
+            action: 'seek',
+            playing: state === 1,
+            currentTime: Math.round(cur * 10) / 10,
+          })
+        } else if (state === 1) {
+          ytExpectedTimeRef.current = cur
+        }
+      }, 1000)
+    })
+
+    return () => {
+      cancelled = true
+      if (driftInterval) clearInterval(driftInterval)
+    }
+  }, [isYouTube, ytVideoId, roomCode])
+
+  // Apply remote YouTube video / play / pause / seek updates
+  useEffect(() => {
+    const player = ytPlayerRef.current
+    if (!isYouTube || !player || typeof player.getPlayerState !== 'function') return
+
+    lockRemoteSync(750)
+    const targetTime =
+      togetherState?.playing && typeof togetherState?.currentTime === 'number' && togetherState?.updatedAt
+        ? Math.max(0, togetherState.currentTime + (Date.now() - togetherState.updatedAt) / 1000)
+        : Math.max(0, togetherState?.currentTime || 0)
+
+    try {
+      if (ytVideoId && ytLastVideoIdRef.current !== ytVideoId) {
+        setYtEmbedError(null)
+        ytLastVideoIdRef.current = ytVideoId
+        ytExpectedTimeRef.current = targetTime
+        if (togetherState?.playing) {
+          player.loadVideoById({ videoId: ytVideoId, startSeconds: targetTime })
+        } else {
+          player.cueVideoById({ videoId: ytVideoId, startSeconds: targetTime })
+        }
+        return
+      }
+
+      const cur = player.getCurrentTime?.() || 0
+      if (Math.abs(cur - targetTime) > 1.8) {
+        ytExpectedTimeRef.current = targetTime
+        player.seekTo(targetTime, true)
+      }
+      const state = player.getPlayerState()
+      if (togetherState?.playing && state !== 1 && state !== 3) {
+        player.playVideo()
+      } else if (!togetherState?.playing && state === 1) {
+        player.pauseVideo()
+      }
+      player.setVolume?.(Math.round(localVol * 100))
     } catch {}
-  }, [togetherState?.playing, togetherState?.currentTime, isYouTube, localVol])
+  }, [togetherState?.syncSeq, togetherState?.playing, togetherState?.currentTime, ytVideoId, isYouTube, localVol])
+
+  // Fetch related YouTube videos when active video changes (if backend API key configured)
+  useEffect(() => {
+    if (!isYouTube || !ytVideoId || activeTab !== 'watch') return
+    let active = true
+    const q = togetherState?.title && togetherState.title !== 'YouTube Demo' ? togetherState.title : ytVideoId
+    fetch(`${getBackendUrl()}/api/youtube/related?videoId=${encodeURIComponent(ytVideoId)}&q=${encodeURIComponent(q)}`)
+      .then((r) => r.json())
+      .then((data) => {
+        if (active && data?.ok && Array.isArray(data.items)) {
+          setYtRelated(data.items)
+        }
+      })
+      .catch(() => {})
+    return () => { active = false }
+  }, [isYouTube, ytVideoId, activeTab, togetherState?.title])
+
+  // Keyboard Spacebar shortcut support for Watch Together
+  useEffect(() => {
+    function onToggleSpace() {
+      if (activeTab !== 'watch' || !embedUrl || togetherState?.mode === 'screen') return
+      emitGlobalPlayback(togetherState?.playing ? 'pause' : 'play')
+    }
+    window.addEventListener('faceplay-watch-toggle-playback', onToggleSpace)
+    return () => window.removeEventListener('faceplay-watch-toggle-playback', onToggleSpace)
+  }, [activeTab, embedUrl, togetherState?.mode, togetherState?.playing])
 
   // Sync direct <video> / <audio> elements without feedback loops
   useEffect(() => {
@@ -149,6 +366,45 @@ export default function TogetherSpace({
       socket?.emit('together-update', { room: roomCode, tab })
     } else {
       socket?.emit('together-request', { room: roomCode, tab })
+    }
+  }
+
+  const loadYouTubeVideo = (videoId, title = 'YouTube Video', startSeconds = 0) => {
+    const url = `https://www.youtube.com/watch?v=${videoId}`
+    setUrlInput(url)
+    setYtEmbedError(null)
+    socket?.emit('together-playback', {
+      room: roomCode,
+      action: 'play',
+      url,
+      title,
+      playing: true,
+      currentTime: startSeconds,
+    })
+  }
+
+  const handleYouTubeSearch = async (e) => {
+    e?.preventDefault()
+    const q = ytSearchQuery.trim()
+    if (!q) return
+    setYtSearching(true)
+    setYtSearchError('')
+    try {
+      const r = await fetch(`${getBackendUrl()}/api/youtube/search?q=${encodeURIComponent(q)}`)
+      const data = await r.json()
+      if (!r.ok || !data?.ok) {
+        setYtSearchError(data?.error || 'YouTube search is currently unavailable.')
+        return
+      }
+      socket?.emit('together-search', {
+        room: roomCode,
+        query: q,
+        items: data.items || [],
+      })
+    } catch {
+      setYtSearchError('Could not reach backend YouTube search service.')
+    } finally {
+      setYtSearching(false)
     }
   }
 
@@ -207,8 +463,13 @@ export default function TogetherSpace({
   }
 
   const emitGlobalPlayback = (action, delta = 0) => {
-    const el = isDirectVideo ? mediaVideoRef.current : isDirectAudio ? mediaAudioRef.current : null
-    const baseTime = el ? el.currentTime : (togetherState?.currentTime || 0)
+    let baseTime = togetherState?.currentTime || 0
+    if (isYouTube && ytPlayerRef.current?.getCurrentTime) {
+      baseTime = ytPlayerRef.current.getCurrentTime()
+    } else {
+      const el = isDirectVideo ? mediaVideoRef.current : isDirectAudio ? mediaAudioRef.current : null
+      if (el) baseTime = el.currentTime
+    }
     const nextTime = Math.max(0, Math.round((baseTime + delta) * 10) / 10)
     const nextPlaying = action === 'pause' ? false : action === 'play' ? true : Boolean(togetherState?.playing)
     socket?.emit('together-playback', {
@@ -218,6 +479,9 @@ export default function TogetherSpace({
       currentTime: nextTime,
     })
   }
+
+  const searchItems = togetherState?.searchState?.items || []
+  const sidebarItems = searchItems.length > 0 ? searchItems : ytRelated
 
   return (
     <div className="together-workspace">
@@ -238,21 +502,24 @@ export default function TogetherSpace({
                   className={activeTab === t.id ? 'active' : ''}
                   onClick={() => emitTab(t.id)}
                 >
-                  <Icon size={14} /> {t.label}
+                  <Icon size={15} /> {t.label}
                 </button>
               )
             })}
           </div>
-
           <div className="ts-actions">
             {togetherState?.hostName && (
               <span className="ts-host-badge">
-                <Shield size={12} /> Host: {togetherState.hostName}
+                <Shield size={13} /> Host: {togetherState.hostName}
               </span>
             )}
             {!isHost && togetherState?.active && (
-              <button type="button" className="secondary" onClick={() => socket?.emit('together-request-stop', { room: roomCode })}>
-                <Hand size={13} /> Request to Stop
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => socket?.emit('together-request-stop', { room: roomCode })}
+              >
+                <Hand size={14} /> Request to Stop
               </button>
             )}
             {isHost && (
@@ -261,23 +528,38 @@ export default function TogetherSpace({
               </button>
             )}
             <button type="button" className="secondary" onClick={onToggleFullscreen} title="Toggle fullscreen">
-              {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+              {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
             </button>
-            <button type="button" className="primary ts-return-btn" onClick={onClose}>
-              <ArrowLeft size={14} /> Return to Room
+            <button type="button" className="primary" onClick={onClose}>
+              <ArrowLeft size={15} /> Return to Room
             </button>
           </div>
         </div>
       )}
 
-      {togetherState?.lastNotice && (
-        <div className="ts-notice">{togetherState.lastNotice}</div>
+      {stopReq && isHost && (
+        <div className="ts-banner">
+          <span>{stopReq.requesterName} requested to stop the current shared activity.</span>
+          <div className="ts-banner-btns">
+            <button type="button" className="primary" onClick={handleStopSharing}>Stop Sharing</button>
+            <button type="button" className="secondary" onClick={() => socket?.emit('together-update', { room: roomCode })}>Keep Running</button>
+          </div>
+        </div>
       )}
 
-      {isHost && stopReq && (
+      {controlReq && isHost && (
         <div className="ts-banner">
-          <span><b>{stopReq.requesterName}</b> requested to stop sharing.</span>
-          <button type="button" className="secondary" onClick={handleStopSharing}>Stop Now</button>
+          <span>{controlReq.requesterName} is requesting playback control.</span>
+          <div className="ts-banner-btns">
+            <button type="button" className="primary" onClick={() => socket?.emit('together-grant-control', { room: roomCode, allow: true })}>Pass Control</button>
+            <button type="button" className="secondary" onClick={() => socket?.emit('together-grant-control', { room: roomCode, allow: false })}>Keep Control</button>
+          </div>
+        </div>
+      )}
+
+      {togetherState?.lastNotice && (
+        <div className="ts-notice" style={{ margin: '6px 12px 0' }}>
+          <span>{togetherState.lastNotice}</span>
         </div>
       )}
 
@@ -292,6 +574,20 @@ export default function TogetherSpace({
           />
         ) : (
           <div className="ts-media-wrap">
+            {activeTab === 'watch' && (
+              <form className="ts-url-bar yt-search-bar" onSubmit={handleYouTubeSearch}>
+                <input
+                  type="text"
+                  value={ytSearchQuery}
+                  onChange={(e) => setYtSearchQuery(e.target.value)}
+                  placeholder="Search YouTube songs or videos…"
+                />
+                <button type="submit" className="primary" disabled={ytSearching}>
+                  <Search size={14} /> {ytSearching ? 'Searching…' : 'Search YouTube'}
+                </button>
+              </form>
+            )}
+
             <form className="ts-url-bar" onSubmit={handleLoadUrl}>
               <input
                 type="text"
@@ -320,6 +616,10 @@ export default function TogetherSpace({
                   type="button"
                   className="secondary"
                   onClick={() => {
+                    if (p.videoId) {
+                      loadYouTubeVideo(p.videoId, p.title || p.label, p.startSeconds || 0)
+                      return
+                    }
                     setUrlInput(p.url)
                     if (isHost) {
                       socket?.emit('together-update', {
@@ -328,7 +628,7 @@ export default function TogetherSpace({
                         mode: 'embed',
                         url: p.url,
                         playing: true,
-                        currentTime: 0,
+                        currentTime: p.startSeconds || 0,
                         title: p.title || p.label,
                         artist: p.artist || '',
                       })
@@ -339,7 +639,6 @@ export default function TogetherSpace({
                 </button>
               ))}
 
-              {/* Global Watch/Listen Playback Controls (any participant can Pause/Play/Seek!) */}
               {embedUrl && togetherState?.mode !== 'screen' && (activeTab === 'watch' || activeTab === 'listen') && (
                 <>
                   <button
@@ -355,9 +654,20 @@ export default function TogetherSpace({
                   <button type="button" className="secondary" onClick={() => emitGlobalPlayback('seek', 10)} title="Seek forward 10s">
                     <FastForward size={13} /> +10s
                   </button>
-                  <span className="ts-host-badge">
-                    {togetherState?.playing ? 'Playing' : 'Paused'}
-                  </span>
+                  {togetherState?.hostName && (
+                    <span className="ts-host-badge">
+                      🎵 Playing by {togetherState.hostName}
+                    </span>
+                  )}
+                  {!isHost && (
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => socket?.emit('together-request-control', { room: roomCode })}
+                    >
+                      Request Control
+                    </button>
+                  )}
                 </>
               )}
 
@@ -374,15 +684,11 @@ export default function TogetherSpace({
               </label>
             </div>
 
+            {ytSearchError && <div className="ts-notice error"><AlertCircle size={14} /> {ytSearchError}</div>}
             {urlError && <div className="ts-notice error"><AlertCircle size={14} /> {urlError}</div>}
             {screenNotice && <div className="ts-notice">{screenNotice}</div>}
-            {activeTab === 'watch' && (
-              <div className="ts-watch-tip">
-                💡 Want everyone to watch together? Use the playback controls provided instead of tapping directly on the video. Play and Pause actions will stay synchronized for everyone!
-              </div>
-            )}
 
-            <div className="ts-stage-frame">
+            <div className={`ts-stage-frame ${activeTab === 'watch' && (isYouTube || sidebarItems.length > 0) ? 'yt-layout-grid' : ''}`}>
               {togetherState?.mode === 'screen' ? (
                 (isHost && localScreenStream) || remoteScreenStream ? (
                   <>
@@ -403,6 +709,67 @@ export default function TogetherSpace({
                     <p>Waiting for screen share stream…</p>
                   </div>
                 )
+              ) : isYouTube ? (
+                <>
+                  <div className="yt-player-column" ref={ytStageWrapRef}>
+                    <div className="yt-player-header">
+                      <span className="yt-now-playing">{togetherState?.title || 'YouTube Player'}</span>
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={() => {
+                          if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {})
+                          else ytStageWrapRef.current?.requestFullscreen?.().catch(() => {})
+                        }}
+                      >
+                        <Maximize2 size={13} /> Fullscreen
+                      </button>
+                    </div>
+                    {ytEmbedError ? (
+                      <div className="ts-empty">
+                        <AlertCircle size={28} />
+                        <p>{ytEmbedError}</p>
+                        <a
+                          href={`https://www.youtube.com/watch?v=${ytVideoId}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="primary yt-external-link"
+                        >
+                          <ExternalLink size={14} /> Open on YouTube
+                        </a>
+                      </div>
+                    ) : (
+                      <div className="yt-iframe-box">
+                        <div ref={ytContainerRef} />
+                      </div>
+                    )}
+                  </div>
+                  {sidebarItems.length > 0 && (
+                    <aside className="yt-related-sidebar">
+                      <div className="yt-related-title">
+                        {searchItems.length > 0
+                          ? `Search: "${togetherState?.searchState?.query}"`
+                          : 'Related Videos'}
+                      </div>
+                      <div className="yt-related-list">
+                        {sidebarItems.map((item) => (
+                          <button
+                            key={item.videoId}
+                            type="button"
+                            className={`yt-related-card ${ytVideoId === item.videoId ? 'active' : ''}`}
+                            onClick={() => loadYouTubeVideo(item.videoId, item.title, 0)}
+                          >
+                            {item.thumbnail && <img src={item.thumbnail} alt="" className="yt-related-thumb" />}
+                            <div className="yt-related-meta">
+                              <strong>{item.title}</strong>
+                              <span>{item.channelTitle}</span>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </aside>
+                  )}
+                </>
               ) : embedUrl ? (
                 isDirectVideo ? (
                   <video
@@ -448,7 +815,7 @@ export default function TogetherSpace({
               ) : (
                 <div className="ts-empty">
                   <Globe size={30} />
-                  <p>Enter a URL above to browse/watch/listen together, or click <b>Share Browser Screen</b> for any website.</p>
+                  <p>Enter a URL above to browse/watch/listen together, or click <b>YouTube Demo</b> / <b>Share Browser Screen</b>.</p>
                 </div>
               )}
             </div>

@@ -98,7 +98,7 @@ function useTileAvatarSize(tileRef, watchKey = null) {
 // Each remote participant gets exactly one video tile. The MediaStream is
 // attached via a React ref + useEffect so the video element only updates
 // when that participant's stream actually changes (no duplicate rendering).
-function RemoteVideoTile({ p, stream, audioStream, avatar, cameraState }) {
+function RemoteVideoTile({ p, stream, audioStream, avatar, cameraState, isSpeaking = false }) {
   const tileRef = useRef(null)
   const videoRef = useRef(null)
   const audioRef = useRef(null)
@@ -136,7 +136,7 @@ function RemoteVideoTile({ p, stream, audioStream, avatar, cameraState }) {
   const posY = clamp(remoteParams.posY || 0, -0.35, 0.35)
 
   return (
-    <div className="video-tile remote-tile" ref={tileRef}>
+    <div className={`video-tile remote-tile ${isSpeaking ? 'speaking-active' : ''}`} ref={tileRef}>
       {audioStream && <audio ref={audioRef} autoPlay playsInline />}
       {useStreamForAvatar ? (
         <video ref={videoRef} className="remote-video" autoPlay playsInline muted />
@@ -238,9 +238,20 @@ export default function App() {
   const [scubaMsgIdx, setScubaMsgIdx] = useState(0)
   const [scubaVideoFailed, setScubaVideoFailed] = useState(false)
   const [scubaError, setScubaError] = useState('')
+  const [scubaPromptStage, setScubaPromptStage] = useState('hidden') // 'hidden' | 'question' | 'patience'
   const [pendingLinkRoom, setPendingLinkRoom] = useState('')
   const [linkNameInput, setLinkNameInput] = useState('')
   const [linkNameError, setLinkNameError] = useState('')
+  const [floatingReactions, setFloatingReactions] = useState([])
+  const [feedbackOpen, setFeedbackOpen] = useState(false)
+  const [feedbackRating, setFeedbackRating] = useState(5)
+  const [feedbackText, setFeedbackText] = useState('')
+  const [feedbackSubmitting, setFeedbackSubmitting] = useState(false)
+  const [feedbackResult, setFeedbackResult] = useState('')
+  const [feedbackError, setFeedbackError] = useState('')
+  const [feedbackHintVisible, setFeedbackHintVisible] = useState(false)
+  const [welcomeTipVisible, setWelcomeTipVisible] = useState(false)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [gameState, setGameState] = useState(null)
   const [gameError, setGameError] = useState('')
   const [returnHint, setReturnHint] = useState('')
@@ -301,6 +312,7 @@ export default function App() {
     localScreenStream,
     remoteStreams,
     remoteCameraStates,
+    activeSpeakerIds,
     liveKitError,
     isConnected,
     startLiveKit,
@@ -595,11 +607,22 @@ export default function App() {
       const lastReactionId = `${data.name}-${data.type}-${data.room}`
       const now = Date.now()
       const last = reactionRefsRef.current[lastReactionId]
-      if (last && now - last < 3000) return // cooldown: 3s between same reaction from same user
-      reactionRefsRef.current[lastReactionId] = now
-      setReaction({ ...data, id: Date.now() + Math.random() })
-      if (effectsRef.current) triggerFx(data.type)
-      setTimeout(() => setReaction(null), 2300)
+      if (data.type) {
+        if (last && now - last < 3000) return // cooldown: 3s between same facial reaction from same user
+        reactionRefsRef.current[lastReactionId] = now
+        setReaction({ ...data, id: Date.now() + Math.random() })
+        if (effectsRef.current) triggerFx(data.type)
+        setTimeout(() => setReaction(null), 2300)
+      } else if (data.emoji) {
+        const fid = `${Date.now()}_${Math.random()}`
+        setFloatingReactions((prev) => [
+          ...prev.slice(-10),
+          { id: fid, emoji: data.emoji, name: data.name || 'Friend', left: 12 + ((prev.length * 19) % 72) },
+        ])
+        setTimeout(() => {
+          setFloatingReactions((prev) => prev.filter((r) => r.id !== fid))
+        }, 2400)
+      }
     })
 
     // --- Room Owner, Together Space & Games ---
@@ -835,6 +858,123 @@ export default function App() {
       stopLiveKit()
     }
   }, [])
+
+  function sendQuickReaction(emoji) {
+    if (!roomCode) return
+    const fid = `${Date.now()}_${Math.random()}`
+    setFloatingReactions((prev) => [
+      ...prev.slice(-10),
+      { id: fid, emoji, name: name || 'You', left: 12 + ((prev.length * 19) % 72) },
+    ])
+    setTimeout(() => {
+      setFloatingReactions((prev) => prev.filter((r) => r.id !== fid))
+    }, 2400)
+    socketRef.current?.emit('reaction', { room: roomCode, emoji, name: name || 'Guest' })
+  }
+
+  async function submitFeedback(e) {
+    e?.preventDefault?.()
+    if (!feedbackText.trim()) {
+      setFeedbackError('Please enter your feedback before submitting.')
+      return
+    }
+    setFeedbackSubmitting(true)
+    setFeedbackError('')
+    setFeedbackResult('')
+    try {
+      const r = await fetch(`${SERVER}/api/feedback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rating: feedbackRating,
+          message: feedbackText.trim(),
+          name: name || 'Guest',
+          roomCode: roomCode || '',
+        }),
+      })
+      const data = await r.json()
+      if (!r.ok || !data?.ok) {
+        setFeedbackError(data?.error || 'Could not submit feedback right now.')
+      } else {
+        setFeedbackResult(data.message || 'Thanks for making FacePlay better! 💛')
+        setFeedbackText('')
+      }
+    } catch {
+      setFeedbackError('Could not reach backend feedback service.')
+    } finally {
+      setFeedbackSubmitting(false)
+    }
+  }
+
+  // First-use 3.5-minute feedback hint
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem('faceplay_feedback_hint_seen') === '1') return
+    } catch {}
+    const t = setTimeout(() => {
+      setFeedbackHintVisible(true)
+      try { window.localStorage.setItem('faceplay_feedback_hint_seen', '1') } catch {}
+    }, 210000)
+    return () => clearTimeout(t)
+  }, [])
+
+  // First-time welcome tooltip introducing Together Space & SnapTogether
+  useEffect(() => {
+    if (screen !== 'room' || scubaLoading) return
+    try {
+      if (window.localStorage.getItem('faceplay_welcome_tip_seen') === '1') return
+      setWelcomeTipVisible(true)
+    } catch {}
+  }, [screen, scubaLoading])
+
+  // Scuba Cat 4-second interactive prompt
+  useEffect(() => {
+    if (!scubaLoading) {
+      setScubaPromptStage('hidden')
+      return
+    }
+    setScubaPromptStage('hidden')
+    const t = setTimeout(() => {
+      setScubaPromptStage((prev) => (prev === 'hidden' ? 'question' : prev))
+    }, 4000)
+    return () => clearTimeout(t)
+  }, [scubaLoading])
+
+  // Keyboard shortcuts (Space: Watch Together Play/Pause, Esc: close active overlay, M: Mic, V: Camera, ?: Help)
+  useEffect(() => {
+    function onKeyDown(e) {
+      const tag = e.target?.tagName?.toLowerCase()
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) {
+        return
+      }
+      if (e.key === 'Escape') {
+        if (feedbackOpen) { setFeedbackOpen(false); return }
+        if (shortcutsOpen) { setShortcutsOpen(false); return }
+        if (snapOpen) { socketRef.current?.emit('snap-stop', { room: roomCode }); return }
+        if (togetherOpen) {
+          setTogetherOpen(false)
+          setTogetherFullscreen(false)
+          if (document.fullscreenElement) document.exitFullscreen?.().catch?.(() => {})
+          return
+        }
+        if (avatarPickerOpen) { setAvatarPickerOpen(false); return }
+        return
+      }
+      if (e.code === 'Space' && togetherOpen && togetherState?.tab === 'watch') {
+        e.preventDefault()
+        window.dispatchEvent(new CustomEvent('faceplay-watch-toggle-playback'))
+        return
+      }
+      if (screen === 'room' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const lower = e.key.toLowerCase()
+        if (lower === 'm') { e.preventDefault(); toggleMic(); return }
+        if (lower === 'v') { e.preventDefault(); toggleCamera(); return }
+        if (e.key === '?') { e.preventDefault(); setShortcutsOpen((o) => !o); return }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [feedbackOpen, shortcutsOpen, snapOpen, togetherOpen, togetherState?.tab, avatarPickerOpen, screen, roomCode])
 
   // === CLIPBOARD ===
 
@@ -1818,6 +1958,66 @@ export default function App() {
     </div>
   )
 
+  const renderFeedbackAndShortcuts = () => (
+    <>
+      {feedbackOpen && (
+        <div className="fp-modal-overlay" role="dialog" aria-label="Send Feedback">
+          <form className="fp-modal-card" onSubmit={submitFeedback}>
+            <div className="fp-modal-head">
+              <h3>Send Feedback</h3>
+              <button type="button" className="secondary" onClick={() => setFeedbackOpen(false)}>Close</button>
+            </div>
+            <div className="fp-stars-row" role="group" aria-label="Star rating">
+              {[1, 2, 3, 4, 5].map((star) => (
+                <button
+                  key={star}
+                  type="button"
+                  className={`fp-star-btn ${feedbackRating >= star ? 'filled' : ''}`}
+                  onClick={() => setFeedbackRating(star)}
+                  aria-label={`${star} star${star === 1 ? '' : 's'}`}
+                >
+                  ★
+                </button>
+              ))}
+            </div>
+            <textarea
+              rows={4}
+              value={feedbackText}
+              onChange={(e) => setFeedbackText(e.target.value)}
+              placeholder="Tell us what you love or what we can improve..."
+              maxLength={2000}
+            />
+            {feedbackError && <div className="chat-error-state">{feedbackError}</div>}
+            {feedbackResult && <div className="fp-feedback-success">{feedbackResult}</div>}
+            <div className="fp-modal-actions">
+              <button type="button" className="secondary" onClick={() => setFeedbackOpen(false)}>Cancel</button>
+              <button type="submit" className="primary" disabled={feedbackSubmitting}>
+                {feedbackSubmitting ? 'Submitting…' : 'Submit Feedback'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {shortcutsOpen && (
+        <div className="fp-modal-overlay" role="dialog" aria-label="Keyboard Shortcuts">
+          <div className="fp-modal-card">
+            <div className="fp-modal-head">
+              <h3>Keyboard Shortcuts</h3>
+              <button type="button" className="secondary" onClick={() => setShortcutsOpen(false)}>Close</button>
+            </div>
+            <ul className="fp-shortcuts-list">
+              <li><kbd>Space</kbd><span>Play / Pause in Watch Together</span></li>
+              <li><kbd>M</kbd><span>Mute / Unmute microphone</span></li>
+              <li><kbd>V</kbd><span>Turn Camera on / off</span></li>
+              <li><kbd>Esc</kbd><span>Close active overlay or dialog</span></li>
+              <li><kbd>?</kbd><span>Show / hide this shortcuts help</span></li>
+            </ul>
+          </div>
+        </div>
+      )}
+    </>
+  )
+
   // === RENDER ===
 
   if (screen === 'home') return <main className="landing">
@@ -1850,7 +2050,29 @@ export default function App() {
       </div>
     </section>
     <section className="feature-strip"><div><Video/><b>Private video rooms</b><span>Just your people</span></div><div><Smile/><b>Expressive reactions</b><span>Opt-in face tracking</span></div><div><ShieldCheck/><b>Privacy first</b><span>Process on your device</span></div></section>
-    <footer>FACEPLAY · A little more human, a little more fun.</footer>
+    <footer className="fp-bottom-bar">
+      <span>FACEPLAY · A little more human, a little more fun.</span>
+      <div className="fp-feedback-btn-wrap">
+        {feedbackHintVisible && (
+          <div className="fp-feedback-hint" role="status" onClick={() => setFeedbackHintVisible(false)}>
+            Enjoying FacePlay? We'd love to hear what you think! ↓
+          </div>
+        )}
+        <button
+          type="button"
+          className="secondary fp-feedback-trigger"
+          onClick={() => {
+            setFeedbackHintVisible(false)
+            setFeedbackResult('')
+            setFeedbackError('')
+            setFeedbackOpen(true)
+          }}
+        >
+          💬 Feedback
+        </button>
+      </div>
+    </footer>
+    {renderFeedbackAndShortcuts()}
   </main>
 
   if (screen === 'join-prompt') {
@@ -2117,47 +2339,64 @@ export default function App() {
         </div>
         <label className="fx-toggle"><input type="checkbox" checked={effectsOn} onChange={e=>setEffectsOn(e.target.checked)}/> Shared effects</label>
         <label className="sens" onClick={() => showFunTip('sens')}>Sensitivity <input type="range" min="0.6" max="1.6" step="0.1" value={sensitivity} onChange={() => showFunTip('sens')}/>{funTip === 'sens' && <div className="fun-tip fun-tip-sens" role="status" onClick={(e) => { e.stopPropagation(); setFunTip(null) }}> 😋Hehee!! This sensitivity slider is currently running on pure decoration.</div>}</label>
-        <button
-          type="button"
-          className={`together-btn ${togetherOpen ? 'active' : ''}`}
-          onClick={() => {
-            setReturnHint('')
-            if (togetherOpen) {
-              setTogetherOpen(false)
-              setTogetherFullscreen(false)
-              if (typeof document !== 'undefined' && document.fullscreenElement) {
-                document.exitFullscreen?.().catch?.(() => {})
+        <div className="ts-snap-group">
+          <button
+            type="button"
+            className={`together-btn ${togetherOpen ? 'active' : ''}`}
+            onClick={() => {
+              setReturnHint('')
+              if (togetherOpen) {
+                setTogetherOpen(false)
+                setTogetherFullscreen(false)
+                if (typeof document !== 'undefined' && document.fullscreenElement) {
+                  document.exitFullscreen?.().catch?.(() => {})
+                }
+                setReturnHint('Miss the hangout? You can jump back into Together Space anytime by tapping the button again!')
+                return
               }
-              setReturnHint('Miss the hangout? You can jump back into Together Space anytime by tapping the button again!')
-              return
-            }
-            if (togetherState?.active) {
-              setTogetherOpen(true)
-              setTogetherFullscreen(true)
-              requestAnimationFrame(() => {
-                togetherRootRef.current?.requestFullscreen?.().catch?.(() => {})
-              })
-            } else {
-              socketRef.current?.emit('together-request', { room: roomCode, tab: 'browse' })
-            }
-          }}
-        >
-          <Layers size={14} /> Together Space
-        </button>
-        <button
-          type="button"
-          className={`snap-btn fp-glow-btn ${snapOpen ? 'active' : ''}`}
-          title="Capture the moment together!"
-          onClick={() => {
-            if (snapState?.active) {
-              setSnapOpen(true)
-            } else {
-              socketRef.current?.emit('snap-request', { room: roomCode })
-            }
-          }}
-        >
-          <Camera size={14} /> SnapTogether
-        </button>
+              if (togetherState?.active) {
+                setTogetherOpen(true)
+                setTogetherFullscreen(true)
+                requestAnimationFrame(() => {
+                  togetherRootRef.current?.requestFullscreen?.().catch?.(() => {})
+                })
+              } else {
+                socketRef.current?.emit('together-request', { room: roomCode, tab: 'browse' })
+              }
+            }}
+          >
+            <Layers size={15} /> Together Space
+          </button>
+          <button
+            type="button"
+            className={`snap-btn fp-glow-btn ${snapOpen ? 'active' : ''}`}
+            title="Capture the moment together!"
+            onClick={() => {
+              if (snapState?.active) {
+                setSnapOpen(true)
+              } else {
+                socketRef.current?.emit('snap-request', { room: roomCode })
+              }
+            }}
+          >
+            <Camera size={15} /> SnapTogether
+          </button>
+        </div>
+        {welcomeTipVisible && (
+          <div className="fp-welcome-tooltip" role="status">
+            <span>✨ New here? Try <b>Together Space</b> to watch, browse &amp; play games, or <b>SnapTogether</b> for group Photo Booth pics!</span>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => {
+                setWelcomeTipVisible(false)
+                try { window.localStorage.setItem('faceplay_welcome_tip_seen', '1') } catch {}
+              }}
+            >
+              Got it
+            </button>
+          </div>
+        )}
       </div>
       <div className={`stage-workspace ${togetherOpen ? 'together-active' : ''}`}>
       <div className={togetherOpen ? 'ts-expanded-top-row' : 'ts-normal-grid-wrap'}>
@@ -2188,7 +2427,10 @@ export default function App() {
           </div>
         )}
       <div className={`video-grid ${togetherOpen ? 'together-strip' : ''}`}>
-        <div className="video-tile local-tile" ref={localTileRef}>
+        <div
+          className={`video-tile local-tile ${activeSpeakerIds.includes(socketRef.current?.id) || activeSpeakerIds.includes(name) ? 'speaking-active' : ''}`}
+          ref={localTileRef}
+        >
           <video ref={videoRef} className={!cameraOn ? 'local-video is-hidden' : (displayMode==='avatar' || hasCameraEffect) ? 'local-video video-offscreen' : 'local-video'} autoPlay muted playsInline/>
           {displayMode==='face' && cameraOn && (
             <canvas ref={fxCanvasRef} className={hasCameraEffect ? 'local-video' : 'local-video is-hidden'} />
@@ -2400,7 +2642,8 @@ export default function App() {
   const remoteAudioStream = remoteStreams.find(s=>(s.participantIdentity===p.id || s.participantIdentity===p.name) && s.kind==='audio' && !s.isScreenShare)
   const avatar = remoteAvatars[p.id]
   const camState = remoteCameraStates[p.id] ?? remoteCameraStates[p.name]
-  return <RemoteVideoTile key={p.id} p={p} stream={remoteVideoStream} audioStream={remoteAudioStream} avatar={avatar} cameraState={camState} />
+  const isSpeaking = activeSpeakerIds.includes(p.id) || activeSpeakerIds.includes(p.name)
+  return <RemoteVideoTile key={p.id} p={p} stream={remoteVideoStream} audioStream={remoteAudioStream} avatar={avatar} cameraState={camState} isSpeaking={isSpeaking} />
 })}
         {fx && <div className={`fx-layer fx-${fx.type}`} key={fx.id} aria-hidden="true">{fx.type==='smile' && Array.from({length:18},(_,i)=><i key={i} style={{'--x':`${(i*37)%100}%`,'--d':`${(i%6)*0.18}s`,'--s':`${6+(i%4)*3}px`}}/>)}{fx.type==='surprised' && <><b/><b/><b/></>}{fx.type==='blink' && Array.from({length:6},(_,i)=><i key={i} style={{'--x':`${15+i*14}%`,'--d':`${i*0.1}s`}}/>)}</div>}
         {participants.length===0 && !togetherOpen && <div className="invite-tile"><div className="invite-icon"><Users size={25}/></div><b>You Can Share Room Code to Your friends, After You Join the Room. 
@@ -2489,20 +2732,70 @@ export default function App() {
       {!togetherOpen && (
         <div className="control-bar">
           <div className="control">
-            <button onClick={toggleCamera} className={`live-btn ${cameraOn ? 'active' : ''}`} title="Toggle camera">
+            <button onClick={toggleCamera} className={`live-btn ${cameraOn ? 'active' : ''}`} title="Toggle camera (V)">
               {cameraOn ? <Video size={18}/> : <VideoOff size={18}/>}
             </button>
             <span>{cameraOn ? 'Camera' : 'Camera off'}</span>
           </div>
           <div className="control">
-            <button onClick={toggleMic} className={`live-btn ${micOn ? 'active' : ''}`} title="Toggle microphone">
+            <button onClick={toggleMic} className={`live-btn ${micOn ? 'active' : ''}`} title="Toggle microphone (M)">
               {micOn ? <Mic size={18}/> : <MicOff size={18}/>}
             </button>
             <span>{micOn ? 'Mic' : 'Mic off'}</span>
           </div>
+          <div className="quick-reactions-bar" role="group" aria-label="Quick reactions">
+            {['😂', '❤️', '🔥', '👏', '🎉'].map((em) => (
+              <button
+                key={em}
+                type="button"
+                className="quick-react-btn"
+                title={`Send ${em}`}
+                onClick={() => sendQuickReaction(em)}
+              >
+                {em}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="secondary fp-shortcuts-btn"
+            title="Keyboard shortcuts (?)"
+            onClick={() => setShortcutsOpen(true)}
+          >
+            ? Shortcuts
+          </button>
+          <div className="fp-feedback-btn-wrap">
+            {feedbackHintVisible && (
+              <div className="fp-feedback-hint" role="status" onClick={() => setFeedbackHintVisible(false)}>
+                Enjoying FacePlay? We'd love to hear what you think! ↓
+              </div>
+            )}
+            <button
+              type="button"
+              className="secondary fp-feedback-trigger"
+              onClick={() => {
+                setFeedbackHintVisible(false)
+                setFeedbackResult('')
+                setFeedbackError('')
+                setFeedbackOpen(true)
+              }}
+            >
+              💬 Feedback
+            </button>
+          </div>
           <button className="leave-btn" onClick={() => leaveRoom()} title="Leave room">
             Leave
           </button>
+        </div>
+      )}
+      {floatingReactions.length > 0 && (
+        <div className="floating-reactions-layer" aria-hidden="true">
+          {floatingReactions.map((r) => (
+            <div key={r.id} className="floating-reaction-item" style={{ left: `${r.left}%` }}>
+              <span className="floating-reaction-emoji">{r.emoji}</span>
+              <span className="floating-reaction-name">{r.name}</span>
+            </div>
+          ))}
         </div>
       )}
     </section>
@@ -2724,6 +3017,33 @@ export default function App() {
           <p className="scuba-loader-msg">
             {scubaError || SCUBA_MESSAGES[scubaMsgIdx]}
           </p>
+          {!scubaError && scubaPromptStage !== 'hidden' && (
+            <div className="scuba-interaction-slot">
+              {scubaPromptStage === 'question' ? (
+                <>
+                  <p className="scuba-question-text">Is the backend not started yet? 🤧</p>
+                  <div className="scuba-question-btns">
+                    <button
+                      type="button"
+                      className="secondary scuba-answer-btn"
+                      onClick={() => setScubaPromptStage('patience')}
+                    >
+                      YES 😭
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary scuba-answer-btn"
+                      onClick={() => setScubaPromptStage('patience')}
+                    >
+                      NO 😌
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <p className="scuba-patience-text">Then wait da....Have Some patience 😌</p>
+              )}
+            </div>
+          )}
           {scubaError && (
             <div className="scuba-error-actions">
               <button
@@ -2757,5 +3077,6 @@ export default function App() {
         </div>
       </div>
     )}
+    {renderFeedbackAndShortcuts()}
   </main>
 }
