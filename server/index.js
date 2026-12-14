@@ -593,17 +593,32 @@ io.on('connection', (socket) => {
 
     const clean = sanitizeTogetherPayload(data)
     if (!clean) return
+    const prevTab = current.tab || 'browse'
+    const nextTab = clean.tab ?? prevTab
+    const prevTabUrls = current.tabUrls || { browse: '', watch: '', listen: '' }
+    const tabUrls = { ...prevTabUrls }
+    if (clean.url !== undefined) {
+      tabUrls[nextTab] = clean.url
+    }
+    const resolvedUrl =
+      clean.url !== undefined
+        ? clean.url
+        : nextTab !== prevTab
+          ? (tabUrls[nextTab] || '')
+          : current.url
+
     const next = {
       ...current,
       active: true,
-      tab: clean.tab ?? current.tab,
-      mode: clean.mode ?? current.mode,
-      url: clean.url !== undefined ? clean.url : current.url,
-      playing: clean.playing !== undefined ? clean.playing : current.playing,
-      currentTime: clean.currentTime !== undefined ? clean.currentTime : current.currentTime,
+      tab: nextTab,
+      mode: nextTab !== prevTab && current.mode === 'embed' ? 'embed' : (clean.mode ?? current.mode),
+      url: resolvedUrl,
+      tabUrls,
+      playing: clean.playing !== undefined ? clean.playing : (nextTab !== prevTab ? false : current.playing),
+      currentTime: clean.currentTime !== undefined ? clean.currentTime : (nextTab !== prevTab ? 0 : current.currentTime),
       volume: clean.volume !== undefined ? clean.volume : current.volume,
-      title: clean.title !== undefined ? clean.title : current.title,
-      artist: clean.artist !== undefined ? clean.artist : current.artist,
+      title: clean.title !== undefined ? clean.title : (nextTab !== prevTab ? '' : current.title),
+      artist: clean.artist !== undefined ? clean.artist : (nextTab !== prevTab ? '' : current.artist),
       updatedAt: Date.now(),
       syncSeq: (current.syncSeq || 0) + 1,
       lastActionBy: socket.data.name,
@@ -620,9 +635,12 @@ io.on('connection', (socket) => {
     if (!current || !current.active) return
     const clean = sanitizeTogetherPayload(data)
     if (!clean) return
+    const activeTab = current.tab || 'watch'
+    const prevTabUrls = current.tabUrls || { browse: '', watch: '', listen: '' }
+    const tabUrls = clean.url !== undefined ? { ...prevTabUrls, [activeTab]: clean.url } : prevTabUrls
     const nextPlaying = clean.playing !== undefined ? clean.playing : current.playing
     const nextTime = clean.currentTime !== undefined ? clean.currentTime : current.currentTime
-    const mediaLabel = current.tab === 'listen' ? 'music' : 'video'
+    const mediaLabel = activeTab === 'listen' ? 'music' : 'video'
     let notice = current.lastNotice
     if (data.action === 'pause') notice = `${socket.data.name} paused the ${mediaLabel}.`
     else if (data.action === 'play') notice = `${socket.data.name} resumed the ${mediaLabel}.`
@@ -630,8 +648,11 @@ io.on('connection', (socket) => {
 
     const next = {
       ...current,
+      mode: clean.url !== undefined ? 'embed' : current.mode,
       url: clean.url !== undefined ? clean.url : current.url,
+      tabUrls,
       title: clean.title !== undefined ? clean.title : current.title,
+      artist: clean.artist !== undefined ? clean.artist : current.artist,
       playing: nextPlaying,
       currentTime: nextTime,
       volume: clean.volume !== undefined ? clean.volume : current.volume,

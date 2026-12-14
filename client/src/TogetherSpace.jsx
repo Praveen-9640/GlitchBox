@@ -8,7 +8,7 @@ import { getBackendUrl } from './config.js'
 
 const YOUTUBE_DEMO_URL = 'https://www.youtube.com/watch?v=a3VDjyTWywc&list=RDa3VDjyTWywc&start_radio=1'
 const YOUTUBE_DEMO_ID = 'a3VDjyTWywc'
-const YOUTUBE_DEMO_START = 29
+const YOUTUBE_DEMO_START = 28
 
 function extractYouTubeId(raw) {
   if (!raw || typeof raw !== 'string') return null
@@ -69,7 +69,7 @@ function loadYouTubeIframeAPI() {
 
 const PRESET_URLS = {
   browse: [
-    { label: 'Wikipedia', url: 'https://en.wikipedia.org/wiki/Main_Page' },
+    { label: 'Wikipedia', url: 'https://en.wikipedia.org/wiki/Cat' },
     { label: 'Archive.org', url: 'https://archive.org' },
   ],
   watch: [
@@ -82,8 +82,7 @@ const PRESET_URLS = {
     },
   ],
   listen: [
-    { label: 'SoundHelix Track 1', url: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3', title: 'SoundHelix Song 1', artist: 'SoundHelix' },
-    { label: 'SoundHelix Track 2', url: 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-2.mp3', title: 'SoundHelix Song 2', artist: 'SoundHelix' },
+    { label: 'Track 1 — RUSH E', url: '/assets/rush-e.mp3', startSeconds: 1.02, title: 'RUSH E', artist: 'Sheet Music Boss' },
   ],
 }
 
@@ -113,6 +112,7 @@ export default function TogetherSpace({
   const [ytSearchError, setYtSearchError] = useState('')
   const [ytRelated, setYtRelated] = useState([])
   const [ytEmbedError, setYtEmbedError] = useState(null)
+  const [audioLoadError, setAudioLoadError] = useState('')
 
   const iframeRef = useRef(null)
   const ytContainerRef = useRef(null)
@@ -135,15 +135,24 @@ export default function TogetherSpace({
   const isHost = Boolean(togetherState?.hostId && togetherState.hostId === myId)
   const stopReq = togetherState?.stopRequest
   const controlReq = togetherState?.controlRequest
-  const embedUrl = toEmbedUrl(togetherState?.url || '')
-  const ytVideoId = extractYouTubeId(togetherState?.url || '')
-  const isDirectAudio = Boolean(embedUrl && /\.(mp3|wav|ogg|m4a)(\?|$)/i.test(embedUrl))
-  const isDirectVideo = Boolean(embedUrl && /\.(mp4|webm|ogv)(\?|$)/i.test(embedUrl))
-  const isYouTube = Boolean(ytVideoId && togetherState?.mode !== 'screen')
+  const tabScopedUrl =
+    togetherState?.tabUrls && togetherState.tabUrls[activeTab] !== undefined
+      ? togetherState.tabUrls[activeTab]
+      : activeTab === 'browse'
+        ? (togetherState?.url && !extractYouTubeId(togetherState.url) ? togetherState.url : '')
+        : activeTab === 'watch'
+          ? (togetherState?.url && (extractYouTubeId(togetherState.url) || /\.(mp4|webm|ogv)(\?|$)/i.test(togetherState.url)) ? togetherState.url : '')
+          : (togetherState?.url && /\.(mp3|wav|ogg|m4a)(\?|$)/i.test(togetherState.url) ? togetherState.url : '')
+  const embedUrl = toEmbedUrl(tabScopedUrl || '')
+  const ytVideoId = activeTab === 'watch' ? extractYouTubeId(tabScopedUrl || '') : null
+  const isDirectAudio = activeTab === 'listen' && Boolean(embedUrl && /\.(mp3|wav|ogg|m4a)(\?|$)/i.test(embedUrl))
+  const isDirectVideo = activeTab === 'watch' && Boolean(embedUrl && /\.(mp4|webm|ogv)(\?|$)/i.test(embedUrl))
+  const isYouTube = activeTab === 'watch' && Boolean(ytVideoId && togetherState?.mode !== 'screen')
 
   useEffect(() => {
-    if (togetherState?.url !== undefined) setUrlInput(togetherState.url)
-  }, [togetherState?.url])
+    setUrlInput(tabScopedUrl || '')
+    setAudioLoadError('')
+  }, [tabScopedUrl, activeTab])
 
   function lockRemoteSync(ms = 700) {
     remoteSyncLockRef.current = true
@@ -193,11 +202,19 @@ export default function TogetherSpace({
           events: {
             onReady: (ev) => {
               if (cancelled) return
-              lockRemoteSync(800)
+              lockRemoteSync(900)
               try {
+                const liveSt = latestStateRef.current
+                const readyStart =
+                  typeof liveSt?.currentTime === 'number'
+                    ? Math.max(0, liveSt.currentTime)
+                    : startSec
                 ev.target.setVolume(Math.round(localVol * 100))
-                if (startSec > 0) ev.target.seekTo(startSec, true)
-                if (latestStateRef.current?.playing) ev.target.playVideo()
+                if (readyStart > 0) {
+                  ytExpectedTimeRef.current = readyStart
+                  ev.target.seekTo(readyStart, true)
+                }
+                if (liveSt?.playing) ev.target.playVideo()
                 else ev.target.pauseVideo()
               } catch {}
             },
@@ -330,7 +347,7 @@ export default function TogetherSpace({
     if (!el) return
     syncingRef.current = true
     el.volume = localVol
-    if (typeof togetherState?.currentTime === 'number' && Math.abs((el.currentTime || 0) - togetherState.currentTime) > 1.5) {
+    if (typeof togetherState?.currentTime === 'number' && Math.abs((el.currentTime || 0) - togetherState.currentTime) > 0.6) {
       try { el.currentTime = togetherState.currentTime } catch {}
     }
     if (togetherState?.playing) el.play().catch(() => {})
@@ -620,13 +637,25 @@ export default function TogetherSpace({
                       loadYouTubeVideo(p.videoId, p.title || p.label, p.startSeconds || 0)
                       return
                     }
-                    setUrlInput(p.url)
+                    const resolvedUrl = p.url.startsWith('/') ? `${window.location.origin}${p.url}` : p.url
+                    setUrlInput(resolvedUrl)
+                    setAudioLoadError('')
                     if (isHost) {
                       socket?.emit('together-update', {
                         room: roomCode,
                         tab: activeTab,
                         mode: 'embed',
-                        url: p.url,
+                        url: resolvedUrl,
+                        playing: true,
+                        currentTime: p.startSeconds || 0,
+                        title: p.title || p.label,
+                        artist: p.artist || '',
+                      })
+                    } else {
+                      socket?.emit('together-playback', {
+                        room: roomCode,
+                        action: 'play',
+                        url: resolvedUrl,
                         playing: true,
                         currentTime: p.startSeconds || 0,
                         title: p.title || p.label,
@@ -659,6 +688,19 @@ export default function TogetherSpace({
                       🎵 Playing by {togetherState.hostName}
                     </span>
                   )}
+                  {isYouTube && (
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => {
+                        if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {})
+                        else ytStageWrapRef.current?.requestFullscreen?.().catch(() => {})
+                      }}
+                      title="Toggle video fullscreen"
+                    >
+                      <Maximize2 size={13} /> Fullscreen
+                    </button>
+                  )}
                   {!isHost && (
                     <button
                       type="button"
@@ -688,7 +730,7 @@ export default function TogetherSpace({
             {urlError && <div className="ts-notice error"><AlertCircle size={14} /> {urlError}</div>}
             {screenNotice && <div className="ts-notice">{screenNotice}</div>}
 
-            <div className={`ts-stage-frame ${activeTab === 'watch' && (isYouTube || sidebarItems.length > 0) ? 'yt-layout-grid' : ''}`}>
+            <div className={`ts-stage-frame ${activeTab === 'watch' && isYouTube && sidebarItems.length > 0 ? 'yt-layout-grid' : ''}`}>
               {togetherState?.mode === 'screen' ? (
                 (isHost && localScreenStream) || remoteScreenStream ? (
                   <>
@@ -712,19 +754,6 @@ export default function TogetherSpace({
               ) : isYouTube ? (
                 <>
                   <div className="yt-player-column" ref={ytStageWrapRef}>
-                    <div className="yt-player-header">
-                      <span className="yt-now-playing">{togetherState?.title || 'YouTube Player'}</span>
-                      <button
-                        type="button"
-                        className="secondary"
-                        onClick={() => {
-                          if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {})
-                          else ytStageWrapRef.current?.requestFullscreen?.().catch(() => {})
-                        }}
-                      >
-                        <Maximize2 size={13} /> Fullscreen
-                      </button>
-                    </div>
                     {ytEmbedError ? (
                       <div className="ts-empty">
                         <AlertCircle size={28} />
@@ -792,9 +821,24 @@ export default function TogetherSpace({
                       src={embedUrl}
                       controls
                       style={{ width: '100%', maxWidth: 420 }}
+                      onLoadedMetadata={(e) => {
+                        const target = togetherState?.currentTime
+                        if (typeof target === 'number' && target > 0 && Math.abs((e.currentTarget.currentTime || 0) - target) > 0.5) {
+                          try { e.currentTarget.currentTime = target } catch {}
+                        }
+                        if (togetherState?.playing) e.currentTarget.play().catch(() => {})
+                      }}
                       onPlay={() => { if (!syncingRef.current && !togetherState?.playing) emitGlobalPlayback('play') }}
                       onPause={() => { if (!syncingRef.current && togetherState?.playing) emitGlobalPlayback('pause') }}
+                      onError={() => {
+                        if (embedUrl.includes('/assets/rush-e.mp3')) {
+                          setAudioLoadError('RUSH E MP3 not found at client/public/assets/rush-e.mp3. Please add rush-e.mp3 to play this track.')
+                        } else {
+                          setAudioLoadError('Failed to load audio stream.')
+                        }
+                      }}
                     />
+                    {audioLoadError && <div className="ts-notice error"><AlertCircle size={14} /> {audioLoadError}</div>}
                   </div>
                 ) : (
                   <>

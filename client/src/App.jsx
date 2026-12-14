@@ -199,6 +199,9 @@ export default function App() {
   const [name, setName] = useState(() => readSession('faceplay_name', 'Guest'))
   const [mode, setMode] = useState('normal') // 'normal' | 'interactive'
   const [cameraOn, setCameraOn] = useState(false)
+  const cameraOnRef = useRef(false)
+  const toggleCameraRef = useRef(null)
+  const toggleMicRef = useRef(null)
   const [micOn, setMicOn] = useState(true)
   const [analysisOn, setAnalysisOn] = useState(false)
   const [status, setStatus] = useState('Ready when you are')
@@ -966,9 +969,10 @@ export default function App() {
         return
       }
       if (screen === 'room' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (e.repeat) return
         const lower = e.key.toLowerCase()
-        if (lower === 'm') { e.preventDefault(); toggleMic(); return }
-        if (lower === 'v') { e.preventDefault(); toggleCamera(); return }
+        if (lower === 'm') { e.preventDefault(); toggleMicRef.current?.(); return }
+        if (lower === 'v') { e.preventDefault(); toggleCameraRef.current?.(); return }
         if (e.key === '?') { e.preventDefault(); setShortcutsOpen((o) => !o); return }
       }
     }
@@ -1057,6 +1061,7 @@ export default function App() {
       const playPromise = videoRef.current.play()
       if (playPromise && typeof playPromise.catch === 'function') playPromise.catch(() => {})
     }
+    cameraOnRef.current = true
     setCameraOn(true)
     setStatus('Camera is on')
     if (modeRef.current === 'face') {
@@ -1090,6 +1095,7 @@ export default function App() {
       audioContextRef.current = null
     }
 
+    cameraOnRef.current = false
     setCameraOn(false)
     setAnalysisOn(false)
     setAudioLevel(0)
@@ -1116,7 +1122,9 @@ export default function App() {
   }
 
   function toggleCamera() {
-    if (!cameraOn) {
+    const next = !cameraOnRef.current
+    cameraOnRef.current = next
+    if (next) {
       userToggledCameraOffRef.current = false
       setCameraOn(true)
       startCamera()
@@ -1125,11 +1133,12 @@ export default function App() {
       setCameraOn(false)
       stopCamera()
     }
-    // Update status honestly based on connection state
     if (!isConnected) {
-      setStatus(cameraOn ? 'Camera enabled (LiveKit not connected)' : 'Camera off - connecting to LiveKit...')
+      setStatus(next ? 'Camera enabled (LiveKit not connected)' : 'Camera off - connecting to LiveKit...')
     }
   }
+  toggleCameraRef.current = toggleCamera
+  toggleMicRef.current = toggleMic
 
   function chooseMode(m) {
     modeRef.current = m
@@ -1306,6 +1315,7 @@ export default function App() {
     }
     localStream.getAudioTracks().forEach(t => { t.enabled = micOnRef.current })
     streamRef.current = localStream
+    cameraOnRef.current = true
     setCameraOn(true)
     setStatus('Camera is on')
     if (videoRef.current) {
