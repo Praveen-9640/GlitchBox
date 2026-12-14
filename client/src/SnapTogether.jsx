@@ -124,9 +124,42 @@ const STICKER_GROUPS = [
   { group: 'Cute', items: ['🌸', '🦋', '🐾', '👑'] },
 ]
 
+const CARD_COLORS = [
+  { id: 'original', label: 'Original', color: null },
+  { id: 'white', label: 'White', color: '#FFFFFF' },
+  { id: 'black', label: 'Black', color: '#111115' },
+  { id: 'rose-pink', label: 'Rose Pink', color: '#F472B6' },
+  { id: 'baby-pink', label: 'Baby Pink', color: '#FCE7F3' },
+  { id: 'lavender', label: 'Lavender', color: '#E9D5FF' },
+  { id: 'purple', label: 'Purple', color: '#9333EA' },
+  { id: 'sky-blue', label: 'Sky Blue', color: '#BAE6FD' },
+  { id: 'mint-green', label: 'Mint Green', color: '#A7F3D0' },
+  { id: 'peach', label: 'Peach', color: '#FED7AA' },
+  { id: 'cream', label: 'Cream', color: '#FEF3C7' },
+  { id: 'yellow', label: 'Yellow', color: '#FDE047' },
+  { id: 'gold', label: 'Gold', color: '#F5C451' },
+]
+
+const PROCESSING_MESSAGES = [
+  'Cooking up your memories... 🍳📸',
+  'Adding a little magic...',
+  'Making those memories look fabulous...',
+  "Almost ready... don't blink!",
+  'Polishing your masterpiece...',
+]
+
+function isDarkColor(hex) {
+  if (!hex || typeof hex !== 'string' || !hex.startsWith('#') || hex.length < 7) return false
+  const r = parseInt(hex.slice(1, 3), 16)
+  const g = parseInt(hex.slice(3, 5), 16)
+  const b = parseInt(hex.slice(5, 7), 16)
+  return (r * 299 + g * 587 + b * 114) / 1000 < 135
+}
+
 const DEFAULT_EDITOR = {
   filterId: 'natural',
   frameId: 'white',
+  cardColor: null,
   caption: 'FacePlay • SnapTogether',
   brightness: 100,
   contrast: 100,
@@ -205,6 +238,12 @@ export default function SnapTogether({
   const [allowPartialSave, setAllowPartialSave] = useState(false)
   const [editing, setEditing] = useState(false)
   const [flashActive, setFlashActive] = useState(false)
+  const [justCapturedMsg, setJustCapturedMsg] = useState('')
+  const [processingCapture, setProcessingCapture] = useState(false)
+  const [processingMsgIdx, setProcessingMsgIdx] = useState(0)
+  const [processingError, setProcessingError] = useState('')
+  const [customEmojis, setCustomEmojis] = useState([])
+  const [emojiImportError, setEmojiImportError] = useState('')
 
   // Editor state with Undo / Redo history
   const [editor, setEditor] = useState(DEFAULT_EDITOR)
@@ -214,6 +253,10 @@ export default function SnapTogether({
   const [selectedStickerId, setSelectedStickerId] = useState(null)
   const [draggingSticker, setDraggingSticker] = useState(null)
   const editorStageRef = useRef(null)
+  const emojiFileInputRef = useRef(null)
+  const stickerImgCacheRef = useRef(new Map())
+  const processingTimerRef = useRef(null)
+  const processingMsgTimerRef = useRef(null)
 
   const previewTileRefs = useRef({})
   const localPreviewVideoRef = useRef(null)
@@ -365,7 +408,7 @@ export default function SnapTogether({
     return frameCanvas.toDataURL('image/png')
   }
 
-  async function composeFinalTemplateImage(slotsArr, tpl) {
+  async function composeFinalTemplateImage(slotsArr, tpl, cardColorOverride = null) {
     const slotImages = await Promise.all(slotsArr.slice(0, tpl.slots).map((src) => loadImage(src)))
 
     const canvas = document.createElement('canvas')
@@ -375,7 +418,12 @@ export default function SnapTogether({
     canvas.height = isVerticalStrip ? (tpl.slots === 3 ? 1180 : 1480) : isWideStrip ? 560 : tpl.slots === 6 ? 1320 : 920
     const ctx = canvas.getContext('2d')
 
-    ctx.fillStyle = tpl.bg || '#ffffff'
+    const bgColor = cardColorOverride || tpl.bg || '#ffffff'
+    const textColor = cardColorOverride
+      ? (isDarkColor(cardColorOverride) ? '#F8FAFC' : '#18181B')
+      : (tpl.accent || '#18181b')
+
+    ctx.fillStyle = bgColor
     ctx.fillRect(0, 0, canvas.width, canvas.height)
 
     const pad = 28
@@ -384,7 +432,7 @@ export default function SnapTogether({
     const innerW = canvas.width - pad * 2
     const innerH = canvas.height - pad * 2 - headerH - footerH
 
-    ctx.fillStyle = tpl.accent || '#18181b'
+    ctx.fillStyle = textColor
     ctx.font = '700 24px system-ui, -apple-system, sans-serif'
     ctx.textAlign = 'center'
     ctx.fillText(`FACEPLAY • ${tpl.name.toUpperCase()}`, canvas.width / 2, pad + 32)
@@ -414,7 +462,7 @@ export default function SnapTogether({
       }
     }
 
-    ctx.fillStyle = tpl.accent || '#18181b'
+    ctx.fillStyle = textColor
     ctx.font = '600 18px system-ui, sans-serif'
     ctx.textAlign = 'center'
     ctx.fillText(`Captured with SnapTogether • ${new Date().toLocaleDateString()}`, canvas.width / 2, canvas.height - 26)
@@ -424,9 +472,49 @@ export default function SnapTogether({
     setEditedDataUrl(url)
   }
 
+  function clearProcessingTimers() {
+    if (processingTimerRef.current) {
+      clearTimeout(processingTimerRef.current)
+      processingTimerRef.current = null
+    }
+    if (processingMsgTimerRef.current) {
+      clearInterval(processingMsgTimerRef.current)
+      processingMsgTimerRef.current = null
+    }
+  }
+
+  async function finalizeWithProcessing(slotsArr) {
+    clearProcessingTimers()
+    setProcessingError('')
+    setProcessingMsgIdx(0)
+    setProcessingCapture(true)
+    processingMsgTimerRef.current = setInterval(() => {
+      setProcessingMsgIdx((i) => (i + 1) % PROCESSING_MESSAGES.length)
+    }, 650)
+
+    try {
+      await Promise.all([
+        composeFinalTemplateImage(slotsArr, activeTemplate, null),
+        new Promise((resolve) => {
+          processingTimerRef.current = setTimeout(resolve, 2000)
+        }),
+      ])
+      setEditor({ ...DEFAULT_EDITOR, filterId: activeTemplate.defaultFilter || 'natural', cardColor: null })
+      setUndoStack([])
+      setRedoStack([])
+      clearProcessingTimers()
+      setProcessingCapture(false)
+    } catch {
+      clearProcessingTimers()
+      setProcessingError('Could not finish composing your photos. Please try again.')
+    }
+  }
+
   async function handleCaptureForSlot(slotIndex, totalSlots) {
     setFlashActive(true)
     setTimeout(() => setFlashActive(false), 240)
+    setJustCapturedMsg(`Photo ${slotIndex + 1} of ${totalSlots} captured! ✓`)
+    setTimeout(() => setJustCapturedMsg(''), 700)
 
     const frameUrl = captureSingleGroupFrame()
     setLastCapturedIdx(slotIndex)
@@ -435,10 +523,7 @@ export default function SnapTogether({
       next[slotIndex] = frameUrl
       const filledNow = next.filter(Boolean).length
       if (filledNow === activeTemplate.slots || slotIndex + 1 === totalSlots) {
-        composeFinalTemplateImage(next, activeTemplate)
-        setEditor({ ...DEFAULT_EDITOR, filterId: activeTemplate.defaultFilter || 'natural' })
-        setUndoStack([])
-        setRedoStack([])
+        finalizeWithProcessing(next)
       }
       return next
     })
@@ -497,11 +582,19 @@ export default function SnapTogether({
     }
   }, [open, activeTemplate.slots])
 
+  // Re-compose template when card color changes (preserving all photos & undo/redo)
+  useEffect(() => {
+    if (!capturedImage || !capturedSlots.some(Boolean)) return
+    composeFinalTemplateImage(capturedSlots, activeTemplate, editor.cardColor)
+  }, [editor.cardColor])
+
   // Re-render edited canvas whenever editor state changes
   useEffect(() => {
     if (!capturedImage || !editorCanvasRef.current) return
+    let cancelled = false
     const img = new Image()
-    img.onload = () => {
+    img.onload = async () => {
+      if (cancelled) return
       const canvas = editorCanvasRef.current
       if (!canvas) return
       const frame = FRAMES.find((f) => f.id === editor.frameId) || FRAMES[0]
@@ -539,18 +632,30 @@ export default function SnapTogether({
       ctx.restore()
 
       ctx.filter = 'none'
-      editor.stickers.forEach((st) => {
+      for (const st of editor.stickers) {
         const sx = ((draggingSticker?.id === st.id ? draggingSticker.x : st.x) / 100) * canvas.width
         const sy = ((draggingSticker?.id === st.id ? draggingSticker.y : st.y) / 100) * canvas.height
         ctx.save()
         ctx.translate(sx, sy)
         ctx.rotate(((st.rotation || 0) * Math.PI) / 180)
-        ctx.font = `${st.size || 56}px system-ui, sans-serif`
-        ctx.textAlign = 'center'
-        ctx.textBaseline = 'middle'
-        ctx.fillText(st.emoji, 0, 0)
+        if (st.type === 'image' && st.src) {
+          let loaded = stickerImgCacheRef.current.get(st.src)
+          if (!loaded) {
+            loaded = await loadImage(st.src)
+            if (loaded) stickerImgCacheRef.current.set(st.src, loaded)
+          }
+          if (loaded) {
+            const sz = st.size || 76
+            ctx.drawImage(loaded, -sz / 2, -sz / 2, sz, sz)
+          }
+        } else {
+          ctx.font = `${st.size || 56}px system-ui, sans-serif`
+          ctx.textAlign = 'center'
+          ctx.textBaseline = 'middle'
+          ctx.fillText(st.emoji, 0, 0)
+        }
         ctx.restore()
-      })
+      }
 
       ctx.fillStyle = frame.text
       ctx.font = '700 22px system-ui, sans-serif'
@@ -560,6 +665,7 @@ export default function SnapTogether({
       setEditedDataUrl(canvas.toDataURL('image/png'))
     }
     img.src = capturedImage
+    return () => { cancelled = true }
   }, [capturedImage, editor, editing, draggingSticker])
 
   if (!open) return null
@@ -588,6 +694,7 @@ export default function SnapTogether({
         ...prev.stickers,
         {
           id,
+          type: 'emoji',
           emoji,
           x: 20 + ((prev.stickers.length * 17) % 60),
           y: 20 + ((prev.stickers.length * 13) % 60),
@@ -597,6 +704,52 @@ export default function SnapTogether({
       ],
     }))
     setSelectedStickerId(id)
+  }
+
+  function addImageSticker(src, label = 'Custom') {
+    const id = `${Date.now()}_${Math.random()}`
+    commitEditor((prev) => ({
+      ...prev,
+      stickers: [
+        ...prev.stickers,
+        {
+          id,
+          type: 'image',
+          src,
+          emoji: label,
+          x: 25 + ((prev.stickers.length * 15) % 50),
+          y: 25 + ((prev.stickers.length * 12) % 50),
+          size: 80,
+          rotation: 0,
+        },
+      ],
+    }))
+    setSelectedStickerId(id)
+  }
+
+  function handleImportEmojiFile(e) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    setEmojiImportError('')
+    const okTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+    if (!okTypes.includes(file.type) && !/\.(png|jpe?g|webp|gif)$/i.test(file.name)) {
+      setEmojiImportError('Please select a PNG, JPG, JPEG, WEBP, or GIF image.')
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : ''
+      if (!dataUrl) {
+        setEmojiImportError('Failed to read the selected image.')
+        return
+      }
+      const item = { id: `${Date.now()}_${Math.random()}`, name: file.name, dataUrl }
+      setCustomEmojis((prev) => [...prev, item])
+      addImageSticker(dataUrl, file.name.slice(0, 12))
+    }
+    reader.onerror = () => setEmojiImportError('Failed to load image file.')
+    reader.readAsDataURL(file)
   }
 
   function handleStickerPointerMove(e) {
@@ -703,13 +856,32 @@ export default function SnapTogether({
                   </div>
 
                   {countdown !== null && (
-                    <div className="snap-countdown-badge">
-                      <span>{countdown}</span>
-                      {activeSlotInfo && (
-                        <small className="snap-countdown-sub">
-                          Shot {activeSlotInfo.slotIndex + 1}/{activeSlotInfo.totalSlots}
-                        </small>
-                      )}
+                    <div className="snap-countdown-overlay">
+                      <div className="snap-pose-banner">Get ready... Make a pose! 📸</div>
+                      <div className="snap-countdown-badge">
+                        <span>{countdown}</span>
+                        {activeSlotInfo && (
+                          <small className="snap-countdown-sub">
+                            Photo {activeSlotInfo.slotIndex + 1} of {activeSlotInfo.totalSlots}
+                          </small>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {justCapturedMsg && countdown === null && (
+                    <div className="snap-captured-toast">{justCapturedMsg}</div>
+                  )}
+                  {processingCapture && (
+                    <div className="snap-processing-overlay" role="status">
+                      <div className="snap-processing-card">
+                        <div className="snap-processing-spinner" />
+                        <p className="snap-processing-msg">{PROCESSING_MESSAGES[processingMsgIdx]}</p>
+                        {processingError && (
+                          <button type="button" className="primary" onClick={() => finalizeWithProcessing(capturedSlots)}>
+                            Retry
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
 
@@ -786,7 +958,7 @@ export default function SnapTogether({
                         </button>
                       </>
                     )}
-                    {isComplete && (
+                    {isComplete && !processingCapture && (
                       <>
                         <button type="button" className="secondary" onClick={() => setEditing(true)}>
                           <Edit3 size={14} /> Edit Photo
@@ -963,6 +1135,44 @@ export default function SnapTogether({
 
               <div className="snap-editor-tools">
                 <div className="snap-tool-section">
+                  <h4>🎨 Card Color</h4>
+                  <div className="snap-color-grid">
+                    {CARD_COLORS.map((c) => {
+                      const active = (editor.cardColor || null) === c.color
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          className={`snap-color-swatch ${active ? 'active' : ''}`}
+                          title={c.label}
+                          onClick={() => commitEditor({ cardColor: c.color })}
+                          style={{ background: c.color || activeTemplate.bg }}
+                        >
+                          {c.color === null ? 'Orig' : ''}
+                        </button>
+                      )
+                    })}
+                    <label className="snap-color-custom" title="Custom card color">
+                      <span>Custom</span>
+                      <input
+                        type="color"
+                        value={editor.cardColor || activeTemplate.bg || '#ffffff'}
+                        onChange={(e) => commitEditor({ cardColor: e.target.value })}
+                      />
+                    </label>
+                    {editor.cardColor && (
+                      <button
+                        type="button"
+                        className="secondary snap-color-reset"
+                        onClick={() => commitEditor({ cardColor: null })}
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="snap-tool-section">
                   <h4><Sparkles size={14} /> Filters</h4>
                   <div className="snap-chip-grid">
                     {FILTERS.map((f) => (
@@ -1007,6 +1217,34 @@ export default function SnapTogether({
                         ))}
                       </div>
                     ))}
+                    <div className="snap-emoji-plus-row">
+                      <input
+                        ref={emojiFileInputRef}
+                        type="file"
+                        accept=".png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif"
+                        style={{ display: 'none' }}
+                        onChange={handleImportEmojiFile}
+                      />
+                      <button
+                        type="button"
+                        className="secondary snap-emoji-plus-btn"
+                        onClick={() => emojiFileInputRef.current?.click()}
+                      >
+                        ➕ Emoji+
+                      </button>
+                      {customEmojis.map((ce) => (
+                        <button
+                          key={ce.id}
+                          type="button"
+                          className="snap-sticker-btn snap-custom-emoji-btn"
+                          title={`Add ${ce.name}`}
+                          onClick={() => addImageSticker(ce.dataUrl, ce.name.slice(0, 12))}
+                        >
+                          <img src={ce.dataUrl} alt={ce.name} />
+                        </button>
+                      ))}
+                    </div>
+                    {emojiImportError && <small className="fp-field-error">{emojiImportError}</small>}
                     {editor.stickers.length > 0 && (
                       <button type="button" className="secondary" onClick={() => { setSelectedStickerId(null); commitEditor({ stickers: [] }) }}>
                         Clear Stickers ({editor.stickers.length})

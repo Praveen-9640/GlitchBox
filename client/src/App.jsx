@@ -247,11 +247,17 @@ export default function App() {
   const [linkNameError, setLinkNameError] = useState('')
   const [floatingReactions, setFloatingReactions] = useState([])
   const [feedbackOpen, setFeedbackOpen] = useState(false)
-  const [feedbackRating, setFeedbackRating] = useState(5)
-  const [feedbackText, setFeedbackText] = useState('')
+  const [feedbackRating, setFeedbackRating] = useState(0)
+  const [feedbackName, setFeedbackName] = useState('')
+  const [feedbackLag, setFeedbackLag] = useState('')
+  const [feedbackFun, setFeedbackFun] = useState('')
+  const [feedbackImprove, setFeedbackImprove] = useState('')
+  const [feedbackFieldErrors, setFeedbackFieldErrors] = useState({})
   const [feedbackSubmitting, setFeedbackSubmitting] = useState(false)
   const [feedbackResult, setFeedbackResult] = useState('')
   const [feedbackError, setFeedbackError] = useState('')
+  const [copyToast, setCopyToast] = useState({ text: '', error: false })
+  const copyToastTimerRef = useRef(null)
   const [feedbackHintVisible, setFeedbackHintVisible] = useState(false)
   const [welcomeTipVisible, setWelcomeTipVisible] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
@@ -877,10 +883,27 @@ export default function App() {
 
   async function submitFeedback(e) {
     e?.preventDefault?.()
-    if (!feedbackText.trim()) {
-      setFeedbackError('Please enter your feedback before submitting.')
+    if (feedbackSubmitting) return
+    const trimmedName = feedbackName.trim()
+    const trimmedLag = feedbackLag.trim()
+    const trimmedFun = feedbackFun.trim()
+    const trimmedImprove = feedbackImprove.trim()
+
+    const errs = {}
+    if (!trimmedName) errs.name = 'Please enter your name.'
+    if (!trimmedLag) errs.lagIssues = 'Please describe where you experienced lag or problems.'
+    if (!trimmedFun) errs.funPart = 'Please tell us what you enjoyed the most.'
+    if (!trimmedImprove) errs.improvements = 'Please share what we should improve or add.'
+    if (!Number.isInteger(feedbackRating) || feedbackRating < 1 || feedbackRating > 5) {
+      errs.rating = 'Please select an overall star rating.'
+    }
+    if (Object.keys(errs).length > 0) {
+      setFeedbackFieldErrors(errs)
+      setFeedbackError('Please fill in all required fields and select a rating.')
       return
     }
+
+    setFeedbackFieldErrors({})
     setFeedbackSubmitting(true)
     setFeedbackError('')
     setFeedbackResult('')
@@ -890,17 +913,25 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           rating: feedbackRating,
-          message: feedbackText.trim(),
-          name: name || 'Guest',
+          name: trimmedName,
+          lagIssues: trimmedLag,
+          funPart: trimmedFun,
+          improvements: trimmedImprove,
           roomCode: roomCode || '',
         }),
       })
       const data = await r.json()
       if (!r.ok || !data?.ok) {
+        if (data?.fieldErrors) setFeedbackFieldErrors(data.fieldErrors)
         setFeedbackError(data?.error || 'Could not submit feedback right now.')
       } else {
         setFeedbackResult(data.message || 'Thanks for making FacePlay better! 💛')
-        setFeedbackText('')
+        setFeedbackName('')
+        setFeedbackLag('')
+        setFeedbackFun('')
+        setFeedbackImprove('')
+        setFeedbackRating(0)
+        setFeedbackFieldErrors({})
       }
     } catch {
       setFeedbackError('Could not reach backend feedback service.')
@@ -930,7 +961,7 @@ export default function App() {
     } catch {}
   }, [screen, scubaLoading])
 
-  // Scuba Cat 4-second interactive prompt
+  // Scuba Cat 5-second interactive prompt
   useEffect(() => {
     if (!scubaLoading) {
       setScubaPromptStage('hidden')
@@ -939,7 +970,7 @@ export default function App() {
     setScubaPromptStage('hidden')
     const t = setTimeout(() => {
       setScubaPromptStage((prev) => (prev === 'hidden' ? 'question' : prev))
-    }, 4000)
+    }, 5000)
     return () => clearTimeout(t)
   }, [scubaLoading])
 
@@ -990,8 +1021,57 @@ export default function App() {
     } catch { setMessageFn(originalText) }
   }
 
-  async function copyCode() {
-    copyToClipboard(roomCode, setStatus, 'Room code copied!')
+  async function writeTextSafely(value) {
+    if (!value) return false
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(value)
+        return true
+      }
+    } catch {}
+    try {
+      const ta = document.createElement('textarea')
+      ta.value = value
+      ta.setAttribute('readonly', '')
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      const ok = document.execCommand('copy')
+      document.body.removeChild(ta)
+      return Boolean(ok)
+    } catch {
+      return false
+    }
+  }
+
+  function showCopyFeedback(text, error = false) {
+    if (copyToastTimerRef.current) clearTimeout(copyToastTimerRef.current)
+    setCopyToast({ text, error })
+    copyToastTimerRef.current = setTimeout(() => {
+      setCopyToast({ text: '', error: false })
+    }, 2400)
+  }
+
+  async function copyRoomCodeOnly() {
+    if (!roomCode) {
+      showCopyFeedback('Room code is unavailable.', true)
+      return
+    }
+    const ok = await writeTextSafely(roomCode)
+    if (ok) showCopyFeedback('Copied Room Code!')
+    else showCopyFeedback('Could not copy room code. Please check clipboard permissions.', true)
+  }
+
+  async function copyRoomInviteLink() {
+    if (!roomCode || typeof window === 'undefined') {
+      showCopyFeedback('Room link is unavailable.', true)
+      return
+    }
+    const inviteUrl = `${window.location.origin}/room/${encodeURIComponent(roomCode)}`
+    const ok = await writeTextSafely(inviteUrl)
+    if (ok) showCopyFeedback('Copied Room Link!')
+    else showCopyFeedback('Could not copy room link. Please check clipboard permissions.', true)
   }
 
   // === AVATAR STATE ===
@@ -1972,31 +2052,97 @@ export default function App() {
     <>
       {feedbackOpen && (
         <div className="fp-modal-overlay" role="dialog" aria-label="Send Feedback">
-          <form className="fp-modal-card" onSubmit={submitFeedback}>
+          <form className="fp-modal-card fp-feedback-modal" onSubmit={submitFeedback}>
             <div className="fp-modal-head">
               <h3>Send Feedback</h3>
               <button type="button" className="secondary" onClick={() => setFeedbackOpen(false)}>Close</button>
             </div>
-            <div className="fp-stars-row" role="group" aria-label="Star rating">
-              {[1, 2, 3, 4, 5].map((star) => (
-                <button
-                  key={star}
-                  type="button"
-                  className={`fp-star-btn ${feedbackRating >= star ? 'filled' : ''}`}
-                  onClick={() => setFeedbackRating(star)}
-                  aria-label={`${star} star${star === 1 ? '' : 's'}`}
-                >
-                  ★
-                </button>
-              ))}
+
+            <div className="fp-field-group">
+              <label htmlFor="fb-name">What is your name? *</label>
+              <input
+                id="fb-name"
+                type="text"
+                value={feedbackName}
+                onChange={(e) => {
+                  setFeedbackName(e.target.value)
+                  if (feedbackFieldErrors.name) setFeedbackFieldErrors((p) => ({ ...p, name: '' }))
+                }}
+                placeholder="Let us know your name..."
+                maxLength={64}
+              />
+              {feedbackFieldErrors.name && <span className="fp-field-error">{feedbackFieldErrors.name}</span>}
             </div>
-            <textarea
-              rows={4}
-              value={feedbackText}
-              onChange={(e) => setFeedbackText(e.target.value)}
-              placeholder="Tell us what you love or what we can improve..."
-              maxLength={2000}
-            />
+
+            <div className="fp-field-group">
+              <label htmlFor="fb-lag">Where is FacePlay lagging or causing problems? *</label>
+              <textarea
+                id="fb-lag"
+                rows={2}
+                value={feedbackLag}
+                onChange={(e) => {
+                  setFeedbackLag(e.target.value)
+                  if (feedbackFieldErrors.lagIssues) setFeedbackFieldErrors((p) => ({ ...p, lagIssues: '' }))
+                }}
+                placeholder="Tell us where you experienced lag, bugs, or other issues..."
+                maxLength={1500}
+              />
+              {feedbackFieldErrors.lagIssues && <span className="fp-field-error">{feedbackFieldErrors.lagIssues}</span>}
+            </div>
+
+            <div className="fp-field-group">
+              <label htmlFor="fb-fun">What is the most fun part of FacePlay? *</label>
+              <textarea
+                id="fb-fun"
+                rows={2}
+                value={feedbackFun}
+                onChange={(e) => {
+                  setFeedbackFun(e.target.value)
+                  if (feedbackFieldErrors.funPart) setFeedbackFieldErrors((p) => ({ ...p, funPart: '' }))
+                }}
+                placeholder="Tell us which feature or experience you enjoyed the most..."
+                maxLength={1500}
+              />
+              {feedbackFieldErrors.funPart && <span className="fp-field-error">{feedbackFieldErrors.funPart}</span>}
+            </div>
+
+            <div className="fp-field-group">
+              <label htmlFor="fb-improve">What changes or improvements would you like to see? *</label>
+              <textarea
+                id="fb-improve"
+                rows={2}
+                value={feedbackImprove}
+                onChange={(e) => {
+                  setFeedbackImprove(e.target.value)
+                  if (feedbackFieldErrors.improvements) setFeedbackFieldErrors((p) => ({ ...p, improvements: '' }))
+                }}
+                placeholder="Tell us what we should improve or add..."
+                maxLength={1500}
+              />
+              {feedbackFieldErrors.improvements && <span className="fp-field-error">{feedbackFieldErrors.improvements}</span>}
+            </div>
+
+            <div className="fp-field-group">
+              <label>Overall rating *</label>
+              <div className="fp-stars-row" role="group" aria-label="Overall rating">
+                {[1, 2, 3, 4, 5].map((star) => (
+                  <button
+                    key={star}
+                    type="button"
+                    className={`fp-star-btn ${feedbackRating >= star ? 'filled' : ''}`}
+                    onClick={() => {
+                      setFeedbackRating(star)
+                      if (feedbackFieldErrors.rating) setFeedbackFieldErrors((p) => ({ ...p, rating: '' }))
+                    }}
+                    aria-label={`${star} star${star === 1 ? '' : 's'}`}
+                  >
+                    ★
+                  </button>
+                ))}
+              </div>
+              {feedbackFieldErrors.rating && <span className="fp-field-error">{feedbackFieldErrors.rating}</span>}
+            </div>
+
             {feedbackError && <div className="chat-error-state">{feedbackError}</div>}
             {feedbackResult && <div className="fp-feedback-success">{feedbackResult}</div>}
             <div className="fp-modal-actions">
@@ -2835,11 +2981,20 @@ export default function App() {
       </div>
       {/* Room Information */}
       <div className="room-info">
-        <div className="room-code-label">Room Code</div>
-        <div className="room-code-input">
-          <input type="text" value={roomCode} readOnly />
-          <button className="secondary" onClick={copyCode}>Copy</button>
+        <div className="room-code-label">Invite Friends</div>
+        <div className="room-share-actions">
+          <button type="button" className="secondary room-share-btn" onClick={copyRoomCodeOnly}>
+            <Copy size={13} /> Copy Room Code
+          </button>
+          <button type="button" className="secondary room-share-btn" onClick={copyRoomInviteLink}>
+            <Copy size={13} /> Copy Room Link
+          </button>
         </div>
+        {copyToast.text && (
+          <div className={`room-copy-toast ${copyToast.error ? 'error' : ''}`} role="status">
+            {copyToast.text}
+          </div>
+        )}
         <div>Participants: <span>{participants.length}</span></div>
       </div>
       {activeTab === 'participants' ? (
@@ -3050,7 +3205,7 @@ export default function App() {
                   </div>
                 </>
               ) : (
-                <p className="scuba-patience-text">Then wait da....Have Some patience 😌</p>
+                <p className="scuba-patience-text">Then wait da... Have Some patience 😌</p>
               )}
             </div>
           )}

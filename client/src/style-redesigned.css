@@ -3629,3 +3629,213 @@ no-participants{
   font-weight: 700;
   border-radius: 999px;
 }
+
+
+/* === STRUCTURED FEEDBACK FORM & ROOM SHARE BUTTONS === */
+.fp-feedback-modal {
+  width: min(500px, 100%);
+  max-height: 90vh;
+  overflow-y: auto;
+}
+.fp-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.fp-field-group label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--silver);
+}
+.fp-field-group input[type="text"] {
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--field);
+  color: var(--silver);
+  padding: 9px 10px;
+  font-family: inherit;
+  font-size: 13px;
+}
+.fp-field-error {
+  font-size: 11.5px;
+  color: #fda4af;
+  font-weight: 600;
+}
+.room-share-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+}
+.room-share-btn {
+  flex: 1 1 110px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 7px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-radius: 8px;
+  white-space: nowrap;
+}
+.room-share-btn:active {
+  transform: scale(0.98);
+}
+.room-copy-toast {
+  margin-bottom: 6px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: var(--plum);
+  border: 1px solid var(--gold);
+  color: var(--gold);
+  font-size: 11.5px;
+  font-weight: 700;
+  text-align: center;
+}
+.room-copy-toast.error {
+  border-color: #f43f5e;
+  color: #fda4af;
+}
+
+
+/* === SNAPTOGETHER CARD COLOR, POSE COUNTDOWN, PROCESSING & EMOJI+ === */
+.snap-countdown-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  pointer-events: none;
+  z-index: 6;
+}
+.snap-countdown-overlay .snap-countdown-badge {
+  position: static;
+  transform: none;
+  animation: snapPulse 0.85s ease-in-out infinite;
+}
+.snap-pose-banner {
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(12, 8, 16, 0.86);
+  border: 1.5px solid var(--gold);
+  color: var(--gold);
+  font-size: 13.5px;
+  font-weight: 800;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+.snap-captured-toast {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #10b981;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  z-index: 7;
+}
+.snap-processing-overlay {
+  position: absolute;
+  inset: 0;
+  background: rgba(12, 8, 16, 0.84);
+  backdrop-filter: blur(4px);
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  z-index: 12;
+  padding: 16px;
+}
+.snap-processing-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+.snap-processing-spinner {
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  border: 3px solid var(--line-strong);
+  border-top-color: var(--gold);
+  animation: spin 0.8s linear infinite;
+}
+.snap-processing-msg {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--gold);
+}
+.snap-color-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.snap-color-swatch {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 2px solid var(--line-strong);
+  font-size: 9px;
+  font-weight: 800;
+  color: #18181b;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+.snap-color-swatch.active {
+  border-color: var(--gold);
+  box-shadow: 0 0 0 2px var(--gold);
+}
+.snap-color-custom {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--silver);
+}
+.snap-color-custom input[type="color"] {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+.snap-color-reset {
+  padding: 4px 10px;
+  font-size: 11px;
+}
+.snap-emoji-plus-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.snap-emoji-plus-btn {
+  padding: 5px 11px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.snap-custom-emoji-btn img {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  display: block;
+}
+@keyframes snapPulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.06); }
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}

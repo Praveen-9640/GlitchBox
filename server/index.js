@@ -113,15 +113,26 @@ app.get('/api/youtube/related', async (req, res) => {
 // Feedback submission endpoint (requires RESEND_API_KEY and FEEDBACK_TO_EMAIL)
 app.post('/api/feedback', async (req, res) => {
   const rating = Number(req.body?.rating)
-  const message = typeof req.body?.message === 'string' ? req.body.message.trim().slice(0, 2000) : ''
-  const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 48) : 'Anonymous'
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 64) : ''
+  const lagIssues = typeof req.body?.lagIssues === 'string' ? req.body.lagIssues.trim().slice(0, 1500) : ''
+  const funPart = typeof req.body?.funPart === 'string' ? req.body.funPart.trim().slice(0, 1500) : ''
+  const improvements = typeof req.body?.improvements === 'string' ? req.body.improvements.trim().slice(0, 1500) : ''
   const roomCode = typeof req.body?.roomCode === 'string' ? req.body.roomCode.trim().slice(0, 24) : ''
 
+  const fieldErrors = {}
+  if (!name) fieldErrors.name = 'Please enter your name.'
+  if (!lagIssues) fieldErrors.lagIssues = 'Please tell us where you experienced lag or issues.'
+  if (!funPart) fieldErrors.funPart = 'Please tell us the most fun part of FacePlay.'
+  if (!improvements) fieldErrors.improvements = 'Please share what changes or improvements you would like.'
   if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
-    return res.status(400).json({ ok: false, error: 'Please select a star rating between 1 and 5.' })
+    fieldErrors.rating = 'Please select an overall rating (1 to 5 stars).'
   }
-  if (!message) {
-    return res.status(400).json({ ok: false, error: 'Please enter your feedback message.' })
+  if (Object.keys(fieldErrors).length > 0) {
+    return res.status(400).json({
+      ok: false,
+      fieldErrors,
+      error: 'Please complete all required feedback fields and select a rating.',
+    })
   }
 
   const resendKey = (process.env.RESEND_API_KEY || '').trim()
@@ -140,6 +151,21 @@ app.post('/api/feedback', async (req, res) => {
     })
   }
 
+  const emailBody = [
+    `Name: ${name}`,
+    `Overall Rating: ${rating}/5 ★`,
+    `Room: ${roomCode || 'Home'}`,
+    '',
+    '1. Where is FacePlay lagging or causing problems?',
+    lagIssues,
+    '',
+    '2. What is the most fun part of FacePlay?',
+    funPart,
+    '',
+    '3. What changes or improvements would you like to see?',
+    improvements,
+  ].join('\n')
+
   try {
     const emailRes = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -151,7 +177,7 @@ app.post('/api/feedback', async (req, res) => {
         from: fromEmail,
         to: [toEmail],
         subject: `FacePlay Feedback (${rating}/5 ★) from ${name}`,
-        text: `Rating: ${rating}/5\nFrom: ${name}\nRoom: ${roomCode || 'Home'}\n\nFeedback:\n${message}`,
+        text: emailBody,
       }),
     })
     if (!emailRes.ok) {
