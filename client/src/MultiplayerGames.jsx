@@ -8,7 +8,46 @@ const GAME_LIST = [
   { id: 'ttt', label: 'Tic-Tac-Toe (XOX)', desc: '2 players, quick match' },
   { id: 'snakes', label: 'Snakes & Ladders', desc: '2–4 players, dice board' },
   { id: 'snake', label: 'Snake Game', desc: '2–4 players, shared arena' },
+  { id: 'ludo', label: 'Ludo', desc: '2–4 players, classic dice & tokens' },
 ]
+
+// 52-square outer Ludo path (row, col on a 15x15 grid), starting at Red's entry (6,1)
+const LUDO_OUTER_PATH = [
+  [6,1],[6,2],[6,3],[6,4],[6,5],
+  [5,6],[4,6],[3,6],[2,6],[1,6],[0,6],
+  [0,7],[0,8],
+  [1,8],[2,8],[3,8],[4,8],[5,8],
+  [6,9],[6,10],[6,11],[6,12],[6,13],[6,14],
+  [7,14],[8,14],
+  [8,13],[8,12],[8,11],[8,10],[8,9],
+  [9,8],[10,8],[11,8],[12,8],[13,8],[14,8],
+  [14,7],[14,6],
+  [13,6],[12,6],[11,6],[10,6],[9,6],
+  [8,5],[8,4],[8,3],[8,2],[8,1],[8,0],
+  [7,0],[6,0],
+]
+const LUDO_HOME_PATHS = [
+  [[7,1],[7,2],[7,3],[7,4],[7,5]],       // Red
+  [[1,7],[2,7],[3,7],[4,7],[5,7]],       // Green
+  [[7,13],[7,12],[7,11],[7,10],[7,9]],   // Yellow
+  [[13,7],[12,7],[11,7],[10,7],[9,7]],   // Blue
+]
+const LUDO_YARD_SLOTS = [
+  [[2,2],[2,3],[3,2],[3,3]],             // Red (top-left)
+  [[2,11],[2,12],[3,11],[3,12]],         // Green (top-right)
+  [[11,11],[11,12],[12,11],[12,12]],     // Yellow (bottom-right)
+  [[11,2],[11,3],[12,2],[12,3]],         // Blue (bottom-left)
+]
+const LUDO_START_OFFSETS = [0, 13, 26, 39]
+const LUDO_SAFE_GLOBAL = new Set([0, 8, 13, 21, 26, 34, 39, 47])
+const LUDO_HEX = ['#ef4444', '#22c55e', '#eab308', '#3b82f6']
+
+function getLudoTokenCoords(colorIdx, tokenIdx, pos) {
+  if (pos === -1) return LUDO_YARD_SLOTS[colorIdx][tokenIdx]
+  if (pos >= 0 && pos <= 50) return LUDO_OUTER_PATH[(LUDO_START_OFFSETS[colorIdx] + pos) % 52]
+  if (pos >= 51 && pos <= 55) return LUDO_HOME_PATHS[colorIdx][pos - 51]
+  return [7, 7]
+}
 
 const CHESS_GLYPHS = {
   wK: '♔', wQ: '♕', wR: '♖', wB: '♗', wN: '♘', wP: '♙',
@@ -356,6 +395,99 @@ export default function MultiplayerGames({ socket, roomCode, myId, gameState, ga
 
       {gameError && <div className="ts-notice error">{gameError}</div>}
 
+      {/* SHARED WINNER SCORECARD & CELEBRATION (Prominent at top when finished) */}
+      {isFinished && (() => {
+        const contVotes = gameState?.continueVotes || {}
+        const playVotes = gameState?.playAgainVotes || {}
+        const contCount = lobby.filter((p) => contVotes[p.id]).length
+        const playCount = lobby.filter((p) => playVotes[p.id]).length
+        const iVotedCont = Boolean(contVotes[myId])
+        const iVotedPlay = Boolean(playVotes[myId])
+        const myParticipant = (state.players || state.snakes || lobby).find((p) => p.id === myId)
+        const iAmWinner = Boolean(
+          !state.draw &&
+          (state.winnerId ? state.winnerId === myId : myParticipant && myParticipant.name === state.winner)
+        )
+        const headline = state.draw
+          ? 'Match Draw! 🤝'
+          : iAmWinner
+            ? 'Congratulations! You won! 🎉'
+            : `${state.winner} won the match! 🏆`
+
+        return (
+          <div className="ts-scoreboard-card ts-celebrate">
+            {!state.draw && (
+              <div className="ts-confetti-layer" aria-hidden="true">
+                {Array.from({ length: 16 }).map((_, idx) => (
+                  <span
+                    key={idx}
+                    className="ts-confetti-piece"
+                    style={{
+                      left: `${6 + ((idx * 6) % 88)}%`,
+                      animationDelay: `${(idx % 5) * 0.14}s`,
+                      background: ['#EAAA00', '#38BDF8', '#FB7185', '#4ADE80', '#A855F7'][idx % 5],
+                    }}
+                  />
+                ))}
+              </div>
+            )}
+            <div className="ts-scoreboard-head">
+              <Trophy size={24} />
+              <div>
+                <strong>{headline}</strong>
+                <span>{gameMeta?.label} · Official Result</span>
+              </div>
+            </div>
+            <div className="ts-scoreboard-rows">
+              {(state.players || state.snakes || lobby).map((p, idx) => {
+                const isWinner = !state.draw && (state.winnerId ? p.id === state.winnerId : p.name === state.winner)
+                const readyStatus = contVotes[p.id]
+                  ? 'Continue Ready ✓'
+                  : playVotes[p.id]
+                  ? 'Play Again Ready ✓'
+                  : 'Waiting…'
+                const extraInfo =
+                  p.score !== undefined
+                    ? ` (${p.score} pts)`
+                    : p.homeCount !== undefined
+                      ? ` (${p.homeCount}/4 Home)`
+                      : isWinner
+                        ? ' · Winner'
+                        : !state.draw
+                          ? ' · Participant'
+                          : ''
+                return (
+                  <div key={p.id || idx} className={`ts-scoreboard-row ${isWinner ? 'winner' : ''}`}>
+                    <span>
+                      {isWinner ? '🏆 ' : ''}{p.name}{extraInfo}
+                    </span>
+                    <span className={`ts-ready-pill ${contVotes[p.id] || playVotes[p.id] ? 'ready' : ''}`}>
+                      {readyStatus}
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
+            <div className="ts-scoreboard-actions">
+              <button
+                type="button"
+                className={`secondary ${iVotedPlay ? 'active' : ''}`}
+                onClick={emitReset}
+              >
+                <RotateCcw size={14} /> Play Again ({playCount}/{lobby.length})
+              </button>
+              <button
+                type="button"
+                className={`primary ${iVotedCont ? 'active' : ''}`}
+                onClick={emitContinue}
+              >
+                {iVotedCont ? `Ready ✓ (${contCount}/${lobby.length})` : `Continue (${contCount}/${lobby.length})`} <ArrowRight size={14} />
+              </button>
+            </div>
+          </div>
+        )
+      })()}
+
       <div className="ts-player-strip">
         {lobby.map((p, idx) => (
           <span key={p.id} className="ts-player-pill">
@@ -612,6 +744,108 @@ export default function MultiplayerGames({ socket, roomCode, myId, gameState, ga
         </div>
       )}
 
+      {/* LUDO (2-4 PLAYERS) */}
+      {state?.type === 'ludo' && (() => {
+        const curPlayer = state.players[state.turn]
+        const isMyTurn = curPlayer?.id === myId && !state.winner
+        const tokenMap = new Map()
+        state.players.forEach((pl) => {
+          pl.tokens.forEach((pos, ti) => {
+            const [r, c] = getLudoTokenCoords(pl.colorIdx, ti, pos)
+            const key = `${r},${c}`
+            if (!tokenMap.has(key)) tokenMap.set(key, [])
+            tokenMap.get(key).push({
+              playerId: pl.id,
+              colorIdx: pl.colorIdx,
+              colorName: pl.colorName,
+              tokenIdx: ti,
+              pos,
+              canMove: isMyTurn && pl.id === myId && state.phase === 'move' && state.validTokens?.includes(ti),
+            })
+          })
+        })
+
+        return (
+          <div className="ts-ludo-wrap">
+            <div className="ts-ludo-board" role="grid" aria-label="Ludo board">
+              {Array.from({ length: 15 }).map((_, r) =>
+                Array.from({ length: 15 }).map((__, c) => {
+                  const key = `${r},${c}`
+                  const tokensHere = tokenMap.get(key) || []
+                  let zoneClass = 'ludo-cell'
+                  if (r < 6 && c < 6) zoneClass += ' yard-red'
+                  else if (r < 6 && c > 8) zoneClass += ' yard-green'
+                  else if (r > 8 && c > 8) zoneClass += ' yard-yellow'
+                  else if (r > 8 && c < 6) zoneClass += ' yard-blue'
+                  else if (r >= 6 && r <= 8 && c >= 6 && c <= 8) zoneClass += ' ludo-center'
+                  else if (r === 7 && c >= 1 && c <= 5) zoneClass += ' home-red'
+                  else if (c === 7 && r >= 1 && r <= 5) zoneClass += ' home-green'
+                  else if (r === 7 && c >= 9 && c <= 13) zoneClass += ' home-yellow'
+                  else if (c === 7 && r >= 9 && r <= 13) zoneClass += ' home-blue'
+
+                  const pathIdx = LUDO_OUTER_PATH.findIndex(([pr, pc]) => pr === r && pc === c)
+                  const isSafe = pathIdx >= 0 && LUDO_SAFE_GLOBAL.has(pathIdx)
+                  const isStartCell =
+                    (r === 6 && c === 1) ? 'start-red' :
+                    (r === 1 && c === 8) ? 'start-green' :
+                    (r === 8 && c === 13) ? 'start-yellow' :
+                    (r === 13 && c === 6) ? 'start-blue' : ''
+
+                  return (
+                    <div key={key} className={`${zoneClass} ${isSafe ? 'ludo-safe' : ''} ${isStartCell}`}>
+                      {isSafe && tokensHere.length === 0 && <span className="ludo-star">★</span>}
+                      {r === 7 && c === 7 && tokensHere.length === 0 && <span className="ludo-home-trophy">🏆</span>}
+                      {tokensHere.length > 0 && (
+                        <div className="ludo-tokens-stack">
+                          {tokensHere.map((tk) => (
+                            <button
+                              key={`${tk.colorIdx}-${tk.tokenIdx}`}
+                              type="button"
+                              disabled={!tk.canMove}
+                              className={`ludo-token ${tk.canMove ? 'movable' : ''}`}
+                              style={{ background: LUDO_HEX[tk.colorIdx] }}
+                              title={`${tk.colorName || ''} token ${tk.tokenIdx + 1}`}
+                              onClick={() => {
+                                if (tk.canMove) {
+                                  socket?.emit('game-action', {
+                                    room: roomCode,
+                                    action: { kind: 'move', tokenIdx: tk.tokenIdx },
+                                  })
+                                }
+                              }}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })
+              )}
+            </div>
+            <div className="ts-ludo-side">
+              <div className="ts-dice-badge">🎲 {state.dice ?? '—'}</div>
+              <button
+                type="button"
+                className="primary"
+                disabled={!isMyTurn || state.phase !== 'roll'}
+                onClick={() => socket?.emit('game-action', { room: roomCode, action: { kind: 'roll' } })}
+              >
+                <Dice5 size={16} /> {isMyTurn ? (state.phase === 'roll' ? 'Roll Dice' : 'Select Token') : `${curPlayer?.name}'s Turn`}
+              </button>
+              <div className="ts-ludo-players">
+                {state.players.map((pl) => (
+                  <div key={pl.id} className={`ts-ludo-player-row ${curPlayer?.id === pl.id ? 'active' : ''}`}>
+                    <span className="ludo-dot" style={{ background: LUDO_HEX[pl.colorIdx] }} />
+                    <span>{pl.name} ({pl.colorName})</span>
+                    <b>{pl.homeCount}/4</b>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )
+      })()}
+
       {/* MULTIPLAYER SNAKE */}
       {state?.type === 'snake' && (
         <div className="ts-snake-wrap">
@@ -638,63 +872,6 @@ export default function MultiplayerGames({ socket, roomCode, myId, gameState, ga
         </div>
       )}
 
-      {/* WINNER SCOREBOARD BELOW COMPLETED BOARD (Unanimous Continue & Play Again) */}
-      {isFinished && (() => {
-        const contVotes = gameState?.continueVotes || {}
-        const playVotes = gameState?.playAgainVotes || {}
-        const contCount = lobby.filter((p) => contVotes[p.id]).length
-        const playCount = lobby.filter((p) => playVotes[p.id]).length
-        const iVotedCont = Boolean(contVotes[myId])
-        const iVotedPlay = Boolean(playVotes[myId])
-        return (
-          <div className="ts-scoreboard-card">
-            <div className="ts-scoreboard-head">
-              <Trophy size={22} />
-              <div>
-                <strong>{state.draw ? 'Match Draw!' : `Winner: ${state.winner}`}</strong>
-                <span>{gameMeta?.label} · Final Result</span>
-              </div>
-            </div>
-            <div className="ts-scoreboard-rows">
-              {(state.players || state.snakes || lobby).map((p, idx) => {
-                const isWinner = !state.draw && p.name === state.winner
-                const readyStatus = contVotes[p.id]
-                  ? 'Continue Ready ✓'
-                  : playVotes[p.id]
-                  ? 'Play Again Ready ✓'
-                  : 'Waiting…'
-                return (
-                  <div key={p.id || idx} className={`ts-scoreboard-row ${isWinner ? 'winner' : ''}`}>
-                    <span>
-                      {isWinner ? '🏆 ' : ''}{p.name}
-                      {p.score !== undefined ? ` (${p.score} pts)` : isWinner ? ' · Winner' : !state.draw ? ' · Runner-up' : ''}
-                    </span>
-                    <span className={`ts-ready-pill ${contVotes[p.id] || playVotes[p.id] ? 'ready' : ''}`}>
-                      {readyStatus}
-                    </span>
-                  </div>
-                )
-              })}
-            </div>
-            <div className="ts-scoreboard-actions">
-              <button
-                type="button"
-                className={`secondary ${iVotedPlay ? 'active' : ''}`}
-                onClick={emitReset}
-              >
-                <RotateCcw size={14} /> {iVotedPlay ? `Play Again (${playCount}/${lobby.length})` : `Play Again (${playCount}/${lobby.length})`}
-              </button>
-              <button
-                type="button"
-                className={`primary ${iVotedCont ? 'active' : ''}`}
-                onClick={emitContinue}
-              >
-                {iVotedCont ? `Ready ✓ (${contCount}/${lobby.length})` : `Continue (${contCount}/${lobby.length})`} <ArrowRight size={14} />
-              </button>
-            </div>
-          </div>
-        )
-      })()}
     </div>
   )
 }

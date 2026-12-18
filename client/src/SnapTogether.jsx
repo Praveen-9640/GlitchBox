@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Camera, Download, Edit3, Redo2, RotateCcw, RotateCw, Sparkles, Timer, Trash2, Undo2, VideoOff, X } from 'lucide-react'
+import { Camera, Download, Edit3, Redo2, RotateCcw, RotateCw, Sparkles, Timer, Trash2, Type, Undo2, VideoOff, X } from 'lucide-react'
 import Avatar, { NEUTRAL } from './Avatar.jsx'
 
 const TEMPLATE_CATEGORIES = ['All', 'Classic Strips', 'Studio', 'Filter Booths', 'Special Formats']
@@ -250,6 +250,13 @@ export default function SnapTogether({
   const [textStickerOpen, setTextStickerOpen] = useState(false)
   const [textStickerInput, setTextStickerInput] = useState('')
   const [textStickerError, setTextStickerError] = useState('')
+  const [textStickerTipVisible, setTextStickerTipVisible] = useState(() => {
+    try {
+      return window.localStorage.getItem('faceplay_text_sticker_tip_seen') !== '1'
+    } catch {
+      return true
+    }
+  })
 
   // Editor state with Undo / Redo history
   const [editor, setEditor] = useState(DEFAULT_EDITOR)
@@ -1252,11 +1259,31 @@ export default function SnapTogether({
                         onClick={() => {
                           setTextStickerError('')
                           setTextStickerOpen((o) => !o)
+                          if (textStickerTipVisible) {
+                            setTextStickerTipVisible(false)
+                            try { window.localStorage.setItem('faceplay_text_sticker_tip_seen', '1') } catch {}
+                          }
                         }}
                       >
-                        ➕ Emoji+
+                        <Type size={14} /> Text &amp; Stickers
                       </button>
                     </div>
+                    {textStickerTipVisible && (
+                      <div className="snap-text-sticker-tip" role="status">
+                        <span>Make your photos more personal! Add your own text, emojis, and fun stickers anywhere on your photo. ✨</span>
+                        <button
+                          type="button"
+                          className="fp-home-guide-close"
+                          aria-label="Dismiss tip"
+                          onClick={() => {
+                            setTextStickerTipVisible(false)
+                            try { window.localStorage.setItem('faceplay_text_sticker_tip_seen', '1') } catch {}
+                          }}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    )}
                     {textStickerOpen && (
                       <div className="snap-text-sticker-box">
                         <div className="snap-text-sticker-title">Create Your Own Sticker ✨</div>

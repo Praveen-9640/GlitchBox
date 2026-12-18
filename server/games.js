@@ -1,7 +1,7 @@
 // Server-authoritative multiplayer game engine for FacePlay Together Space.
 // Supports: ttt (Tic-Tac-Toe), chess, carrom, snakes (Snakes & Ladders), snake (Multiplayer Snake).
 
-export const GAME_TYPES = new Set(['ttt', 'chess', 'checkers', 'carrom', 'snakes', 'snake'])
+export const GAME_TYPES = new Set(['ttt', 'chess', 'checkers', 'carrom', 'snakes', 'snake', 'ludo'])
 
 export const GAME_LABELS = {
   ttt: 'TIC-TAC-TOE',
@@ -10,6 +10,7 @@ export const GAME_LABELS = {
   carrom: 'CARROM',
   snakes: 'SNAKES & LADDERS',
   snake: 'SNAKE',
+  ludo: 'LUDO',
 }
 
 // --- TIC-TAC-TOE ---
@@ -647,6 +648,7 @@ function handleCheckersAction(g, socketId, action) {
   const nextColor = g.turn === 'r' ? 'b' : 'r'
   if (countCheckersPieces(g.board, nextColor) === 0 || !hasAnyCheckersMove(g.board, nextColor)) {
     g.winner = player.name
+    g.winnerId = player.id
     g.status = `${player.name} wins Checkers!`
     return true
   }
@@ -656,6 +658,120 @@ function handleCheckersAction(g, socketId, action) {
   return true
 }
 
+// --- LUDO (2-4 PLAYERS) ---
+const LUDO_COLORS = ['Red', 'Green', 'Yellow', 'Blue']
+const LUDO_START_OFFSETS = [0, 13, 26, 39]
+const LUDO_SAFE_GLOBAL = new Set([0, 8, 13, 21, 26, 34, 39, 47])
+
+function getLudoValidTokens(tokens, dice) {
+  const valid = []
+  for (let i = 0; i < 4; i++) {
+    const pos = tokens[i]
+    if (pos === -1 && dice === 6) valid.push(i)
+    else if (pos >= 0 && pos < 56 && pos + dice <= 56) valid.push(i)
+  }
+  return valid
+}
+
+function createLudo(players) {
+  const active = players.slice(0, 4).map((p, i) => ({
+    ...p,
+    colorName: LUDO_COLORS[i],
+    colorIdx: i,
+    tokens: [-1, -1, -1, -1],
+    homeCount: 0,
+  }))
+  return {
+    type: 'ludo',
+    players: active,
+    turn: 0,
+    phase: 'roll', // 'roll' | 'move'
+    dice: null,
+    validTokens: [],
+    winner: null,
+    winnerId: null,
+    status: `${active[0]?.name || 'Red'} (${active[0]?.colorName || 'Red'})'s turn to roll!`,
+  }
+}
+
+function handleLudoAction(g, socketId, action) {
+  if (g.winner || g.players.length < 2) return false
+  const cur = g.players[g.turn]
+  if (!cur || cur.id !== socketId) return false
+
+  if (action?.kind === 'roll' && g.phase === 'roll') {
+    const dice = Math.floor(Math.random() * 6) + 1
+    g.dice = dice
+    const valid = getLudoValidTokens(cur.tokens, dice)
+    if (valid.length === 0) {
+      g.validTokens = []
+      g.phase = 'roll'
+      g.turn = (g.turn + 1) % g.players.length
+      const nextP = g.players[g.turn]
+      g.status = `${cur.name} rolled ${dice} (no valid moves). ${nextP.name} (${nextP.colorName})'s turn!`
+      return true
+    }
+    g.validTokens = valid
+    g.phase = 'move'
+    g.status = `${cur.name} rolled ${dice}! Choose a highlighted token.`
+    return true
+  }
+
+  if (action?.kind === 'move' && g.phase === 'move') {
+    const tokenIdx = Number(action.tokenIdx)
+    if (!Number.isInteger(tokenIdx) || !g.validTokens.includes(tokenIdx)) return false
+    const oldPos = cur.tokens[tokenIdx]
+    const newPos = oldPos === -1 ? 0 : oldPos + g.dice
+    cur.tokens[tokenIdx] = newPos
+
+    let capturedText = ''
+    let gotBonus = g.dice === 6 || newPos === 56
+    if (newPos >= 0 && newPos <= 50) {
+      const globalSq = (LUDO_START_OFFSETS[cur.colorIdx] + newPos) % 52
+      if (!LUDO_SAFE_GLOBAL.has(globalSq)) {
+        for (let oi = 0; oi < g.players.length; oi++) {
+          if (oi === g.turn) continue
+          const opp = g.players[oi]
+          for (let ti = 0; ti < 4; ti++) {
+            const oppPos = opp.tokens[ti]
+            if (oppPos >= 0 && oppPos <= 50) {
+              const oppGlobal = (LUDO_START_OFFSETS[opp.colorIdx] + oppPos) % 52
+              if (oppGlobal === globalSq) {
+                opp.tokens[ti] = -1
+                gotBonus = true
+                capturedText = ` Captured ${opp.name}'s token!`
+              }
+            }
+          }
+        }
+      }
+    }
+
+    cur.homeCount = cur.tokens.filter((t) => t === 56).length
+    if (cur.homeCount === 4) {
+      g.winner = cur.name
+      g.winnerId = cur.id
+      g.phase = 'done'
+      g.validTokens = []
+      g.status = `${cur.name} (${cur.colorName}) wins Ludo!`
+      return true
+    }
+
+    g.validTokens = []
+    g.phase = 'roll'
+    if (gotBonus) {
+      g.status = `${cur.name} gets a bonus roll!${capturedText}`
+    } else {
+      g.turn = (g.turn + 1) % g.players.length
+      const nextP = g.players[g.turn]
+      g.status = `${nextP.name} (${nextP.colorName})'s turn!${capturedText}`
+    }
+    return true
+  }
+
+  return false
+}
+
 export function createGameState(type, players) {
   if (type === 'ttt') return createTtt(players)
   if (type === 'chess') return createChess(players)
@@ -663,6 +779,7 @@ export function createGameState(type, players) {
   if (type === 'carrom') return createCarrom(players)
   if (type === 'snakes') return createSnakesAndLadders(players)
   if (type === 'snake') return createSnakeGame(players)
+  if (type === 'ludo') return createLudo(players)
   return null
 }
 
@@ -674,5 +791,6 @@ export function applyGameAction(game, socketId, action) {
   if (game.type === 'carrom') return handleCarromAction(game, socketId, action)
   if (game.type === 'snakes') return handleSnakesAction(game, socketId, action)
   if (game.type === 'snake') return handleSnakeAction(game, socketId, action)
+  if (game.type === 'ludo') return handleLudoAction(game, socketId, action)
   return false
 }

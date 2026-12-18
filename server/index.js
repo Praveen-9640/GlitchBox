@@ -332,6 +332,8 @@ function buildUsers(room) {
 
 function getDefaultTogetherState() {
   return {
+    approved: false,
+    openSeq: 0,
     active: false,
     tab: 'browse',
     hostId: null,
@@ -514,17 +516,20 @@ io.on('connection', (socket) => {
     const otherIds = members ? [...members.keys()].filter((id) => id !== socket.id) : []
     const current = roomTogether.get(room) || getDefaultTogetherState()
 
-    // If only 1 participant in room, open immediately
-    if (otherIds.length === 0) {
+    // If only 1 participant in room OR room already approved Together Space, open immediately without re-asking
+    if (otherIds.length === 0 || current.approved === true) {
       clearTogetherTimer(room)
+      const nextTab = clean.tab || current.tab || 'browse'
       const next = {
         ...current,
+        approved: true,
         active: true,
-        tab: clean.tab || current.tab || 'browse',
+        tab: nextTab,
         hostId: socket.id,
         hostName: socket.data.name,
         mode: clean.mode || current.mode || 'embed',
-        url: clean.url !== undefined ? clean.url : current.url,
+        url: clean.url !== undefined ? clean.url : (current.tabUrls?.[nextTab] ?? current.url),
+        openSeq: (current.openSeq || 0) + 1,
         lastNotice: `${socket.data.name} opened Together Space.`,
         pendingRequest: null,
         stopRequest: null,
@@ -595,10 +600,12 @@ io.on('connection', (socket) => {
       clearTogetherTimer(room)
       const approvedState = {
         ...current,
+        approved: true,
         active: true,
         tab: req.tab || 'browse',
         hostId: req.requesterId,
         hostName: req.requesterName,
+        openSeq: (current.openSeq || 0) + 1,
         pendingRequest: null,
         stopRequest: null,
         lastNotice: `Everyone approved! ${req.requesterName} started Together Space.`,
@@ -615,12 +622,14 @@ io.on('connection', (socket) => {
     const room = socket.data.room
     if (!room || data?.room !== room) return
     const current = roomTogether.get(room) || getDefaultTogetherState()
-    if (!current.active || current.hostId !== socket.id) return
+    if (!current.active) return
+    if (current.hostId !== socket.id && current.approved !== true) return
 
     const clean = sanitizeTogetherPayload(data)
     if (!clean) return
     const prevTab = current.tab || 'browse'
     const nextTab = clean.tab ?? prevTab
+    if (current.hostId !== socket.id && nextTab === prevTab) return
     const prevTabUrls = current.tabUrls || { browse: '', watch: '', listen: '' }
     const tabUrls = { ...prevTabUrls }
     if (clean.url !== undefined) {
@@ -637,6 +646,9 @@ io.on('connection', (socket) => {
       ...current,
       active: true,
       tab: nextTab,
+      hostId: nextTab !== prevTab ? socket.id : current.hostId,
+      hostName: nextTab !== prevTab ? socket.data.name : current.hostName,
+      openSeq: nextTab !== prevTab ? (current.openSeq || 0) + 1 : (current.openSeq || 0),
       mode: nextTab !== prevTab && current.mode === 'embed' ? 'embed' : (clean.mode ?? current.mode),
       url: resolvedUrl,
       tabUrls,

@@ -6,8 +6,8 @@ import {
 import MultiplayerGames from './MultiplayerGames.jsx'
 import { getBackendUrl } from './config.js'
 
-const YOUTUBE_DEMO_URL = 'https://www.youtube.com/watch?v=a3VDjyTWywc&list=RDa3VDjyTWywc&start_radio=1'
-const YOUTUBE_DEMO_ID = 'a3VDjyTWywc'
+const YOUTUBE_DEMO_URL = 'https://www.youtube.com/watch?v=ptwUYrguUI8&list=RDptwUYrguUI8&start_radio=1'
+const YOUTUBE_DEMO_ID = 'ptwUYrguUI8'
 const YOUTUBE_DEMO_START = 28
 
 function extractYouTubeId(raw) {
@@ -382,7 +382,7 @@ export default function TogetherSpace({
   }, [isHost, remoteScreenAudioStream, localVol])
 
   const emitTab = (tab) => {
-    if (isHost) {
+    if (isHost || togetherState?.approved) {
       socket?.emit('together-update', { room: roomCode, tab })
     } else {
       socket?.emit('together-request', { room: roomCode, tab })
@@ -515,7 +515,7 @@ export default function TogetherSpace({
             {[
               { id: 'browse', label: 'Browse Together', icon: Globe },
               { id: 'watch', label: 'Watch Together', icon: Tv },
-              { id: 'listen', label: 'Listen Together', icon: Music },
+              { id: 'listen', label: 'Share Your Screen', icon: MonitorUp },
               { id: 'games', label: 'Games', icon: Gamepad2 },
             ].map((t) => {
               const Icon = t.icon
@@ -612,29 +612,35 @@ export default function TogetherSpace({
               </form>
             )}
 
-            <form className="ts-url-bar" onSubmit={handleLoadUrl}>
-              <input
-                type="text"
-                value={urlInput}
-                onChange={(e) => setUrlInput(e.target.value)}
-                placeholder={
-                  activeTab === 'watch'
-                    ? 'Paste a YouTube or MP4 video URL…'
-                    : activeTab === 'listen'
-                    ? 'Paste an MP3/audio stream or YouTube music URL…'
-                    : 'Enter a website URL (https://…) or share a browser tab'
-                }
-              />
-              <button type="submit" className="primary">
-                {isHost ? 'Open' : 'Request Host'}
-              </button>
-              <button type="button" className="secondary" onClick={handleStartScreen}>
-                <MonitorUp size={15} /> Share Browser Screen
-              </button>
-            </form>
+            {activeTab === 'browse' && (
+              <form className="ts-url-bar" onSubmit={handleLoadUrl}>
+                <input
+                  type="text"
+                  value={urlInput}
+                  onChange={(e) => setUrlInput(e.target.value)}
+                  placeholder="Enter a website URL (https://…)"
+                />
+                <button type="submit" className="primary">
+                  {isHost ? 'Open' : 'Request Host'}
+                </button>
+              </form>
+            )}
+
+            {activeTab === 'listen' && (
+              <div className="ts-url-bar ts-screen-share-bar">
+                <button type="button" className="primary" onClick={handleStartScreen}>
+                  <MonitorUp size={15} /> {togetherState?.mode === 'screen' && isHost ? 'Change Shared Screen' : 'Start Screen Sharing'}
+                </button>
+                {togetherState?.mode === 'screen' && isHost && (
+                  <button type="button" className="secondary" onClick={handleStopSharing}>
+                    Stop Sharing
+                  </button>
+                )}
+              </div>
+            )}
 
             <div className="ts-presets">
-              {(PRESET_URLS[activeTab] || []).map((p) => (
+              {activeTab !== 'listen' && (PRESET_URLS[activeTab] || []).map((p) => (
                 <button
                   key={p.url}
                   type="button"
@@ -675,7 +681,7 @@ export default function TogetherSpace({
                 </button>
               ))}
 
-              {embedUrl && togetherState?.mode !== 'screen' && (activeTab === 'watch' || activeTab === 'listen') && (
+              {embedUrl && togetherState?.mode !== 'screen' && activeTab === 'watch' && (
                 <>
                   <button
                     type="button"
@@ -865,8 +871,14 @@ export default function TogetherSpace({
                 )
               ) : (
                 <div className="ts-empty">
-                  <Globe size={30} />
-                  <p>Enter a URL above to browse/watch/listen together, or click <b>YouTube Demo</b> / <b>Share Browser Screen</b>.</p>
+                  {activeTab === 'listen' ? <MonitorUp size={30} /> : activeTab === 'watch' ? <Tv size={30} /> : <Globe size={30} />}
+                  <p>
+                    {activeTab === 'listen'
+                      ? 'Click Start Screen Sharing above to share your screen, window, or browser tab with everyone.'
+                      : activeTab === 'watch'
+                        ? 'Click YouTube Demo or search YouTube above to watch together!'
+                        : 'Enter a website URL above to browse together!'}
+                  </p>
                 </div>
               )}
             </div>

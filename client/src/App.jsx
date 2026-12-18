@@ -7,7 +7,7 @@ import {
   FilesetResolver
 } from '@mediapipe/tasks-vision'
 import { getBackendUrl } from './config'
-import { Copy, Send, Sparkles, MessageCircle, Mic, MicOff, Plus, LogIn, ShieldCheck, Smile, Users, Video, VideoOff, MoreVertical, Check, Palette, Layers, Crown, UserMinus, Globe, Tv, Music, Gamepad2, Shield, Hand, Maximize2, Minimize2, ArrowLeft, Camera } from 'lucide-react'
+import { Copy, Send, Sparkles, MessageCircle, Mic, MicOff, Plus, LogIn, ShieldCheck, Smile, Users, Video, VideoOff, MoreVertical, Check, Palette, Layers, Crown, UserMinus, Globe, Tv, Music, MonitorUp, Gamepad2, Shield, Hand, Maximize2, Minimize2, ArrowLeft, Camera } from 'lucide-react'
 import { BACKGROUND_OPTIONS, AVATAR_BACKGROUND_OPTIONS, FILTER_OPTIONS, createCameraEffectProcessor } from './cameraEffects.js'
 import { WEBSITE_THEMES, getSavedTheme, applyWebsiteTheme } from './themes.js'
 import TogetherSpace from './TogetherSpace.jsx'
@@ -263,6 +263,20 @@ export default function App() {
   const [feedbackHintVisible, setFeedbackHintVisible] = useState(false)
   const [welcomeTipVisible, setWelcomeTipVisible] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [introPending, setIntroPending] = useState(() => {
+    try {
+      return window.localStorage.getItem('faceplay_intro_seen') !== '1'
+    } catch {
+      return false
+    }
+  })
+  const [homeGuideVisible, setHomeGuideVisible] = useState(() => {
+    try {
+      return window.localStorage.getItem('faceplay_home_guide_seen') !== '1'
+    } catch {
+      return true
+    }
+  })
   const [gameState, setGameState] = useState(null)
   const [gameError, setGameError] = useState('')
   const [returnHint, setReturnHint] = useState('')
@@ -304,6 +318,7 @@ export default function App() {
   const themeMenuRef = useRef(null)
   const togetherRootRef = useRef(null)
   const prevTogetherActiveRef = useRef(false)
+  const prevTogetherOpenSeqRef = useRef(0)
   const scubaMinDoneRef = useRef(false)
   const scubaJoinedRef = useRef(false)
   const scubaActiveRef = useRef(false)
@@ -650,8 +665,11 @@ export default function App() {
     socket.on('together-state', (state) => {
       setTogetherState(state)
       const wasActive = prevTogetherActiveRef.current
+      const prevSeq = prevTogetherOpenSeqRef.current
+      const nextSeq = state?.openSeq || 0
       prevTogetherActiveRef.current = Boolean(state?.active)
-      if (state?.active && !wasActive) {
+      prevTogetherOpenSeqRef.current = nextSeq
+      if (state?.active && (!wasActive || (nextSeq > 0 && nextSeq !== prevSeq))) {
         setTogetherOpen(true)
         setTogetherFullscreen(true)
         requestAnimationFrame(() => {
@@ -778,6 +796,7 @@ export default function App() {
       setGameError('')
       setReturnHint('')
       prevTogetherActiveRef.current = false
+      prevTogetherOpenSeqRef.current = 0
       setThemeMenuOpen(false)
       stopScreenShare?.().catch?.(() => {})
 
@@ -2197,6 +2216,35 @@ export default function App() {
 
   // === RENDER ===
 
+  if (introPending && (screen === 'home' || screen === 'join-prompt')) {
+    return (
+      <main className="landing fp-intro-shell">
+        <nav className="nav">
+          <div className="brand"><span className="brand-icon"><Sparkles size={19}/></span> faceplay</div>
+          <span className="nav-note">Welcome to FacePlay</span>
+        </nav>
+        <section className="fp-intro-wrap">
+          <div className="entry-card fp-intro-card">
+            <div className="eyebrow"><span className="pulse"/> Welcome</div>
+            <p className="fp-intro-message">
+              Try to check (Gelikify😌) all the site....I Hope you guys will Have fun😋....Dont forgot to send me a Feedback🤧 and if any Glitch or connection Error then please kindly refresh the page🙏 and ThaNkyOU for visiting....❤️
+            </p>
+            <button
+              type="button"
+              className="primary fp-intro-btn"
+              onClick={() => {
+                try { window.localStorage.setItem('faceplay_intro_seen', '1') } catch {}
+                setIntroPending(false)
+              }}
+            >
+              Tap to Continue ❤️
+            </button>
+          </div>
+        </section>
+      </main>
+    )
+  }
+
   if (screen === 'home') return <main className="landing">
     <nav className="nav"><div className="brand"><span className="brand-icon"><Sparkles size={19}/></span> faceplay</div><span className="nav-note">Conversations that react to you.</span></nav>
     <section className="hero">
@@ -2212,6 +2260,22 @@ export default function App() {
             </div>
           )}
           <label>Your display name</label><input value={name} onChange={e=>setName(e.target.value)} maxLength={24} placeholder="Enter your name"/>
+          {homeGuideVisible && (
+            <div className="fp-home-guide" role="status">
+              <span>Don't have a room code? Create a room and invite your friends! 🎉</span>
+              <button
+                type="button"
+                className="fp-home-guide-close"
+                aria-label="Dismiss guidance"
+                onClick={() => {
+                  setHomeGuideVisible(false)
+                  try { window.localStorage.setItem('faceplay_home_guide_seen', '1') } catch {}
+                }}
+              >
+                ×
+              </button>
+            </div>
+          )}
           <button className="primary" onClick={()=>enterRoom(makeRoomCode(), { showScubaLoader: true })}><Plus size={18}/> Create a private room</button>
           <div className="join-row"><input value={roomCode} onChange={e=>setRoomCode(e.target.value)} placeholder="Enter room code"/><button className="secondary" onClick={()=>enterRoom(roomCode, { showScubaLoader: true })}><LogIn size={17}/> Join</button></div>
           <small>Anyone with your room code can request to join. Share it only with people you trust.</small>
@@ -2561,7 +2625,9 @@ export default function App() {
                 setReturnHint('Miss the hangout? You can jump back into Together Space anytime by tapping the button again!')
                 return
               }
-              if (togetherState?.active) {
+              if (togetherState?.approved) {
+                socketRef.current?.emit('together-request', { room: roomCode, tab: togetherState?.tab || 'browse' })
+              } else if (togetherState?.active) {
                 setTogetherOpen(true)
                 setTogetherFullscreen(true)
                 requestAnimationFrame(() => {
@@ -2586,12 +2652,12 @@ export default function App() {
               }
             }}
           >
-            <Camera size={15} /> SnapTogether
+            <Camera size={15} /> SnapTogether — Photo Booth 📸
           </button>
         </div>
         {welcomeTipVisible && (
           <div className="fp-welcome-tooltip" role="status">
-            <span>✨ New here? Try <b>Together Space</b> to watch, browse &amp; play games, or <b>SnapTogether</b> for group Photo Booth pics!</span>
+            <span>✨ New here? Try <b>Together Space</b> to watch, browse &amp; play games, or <b>SnapTogether — Photo Booth 📸</b> for group pics!</span>
             <button
               type="button"
               className="secondary"
@@ -2612,7 +2678,7 @@ export default function App() {
             {[
               { id: 'browse', label: 'Browse Together', icon: Globe },
               { id: 'watch', label: 'Watch Together', icon: Tv },
-              { id: 'listen', label: 'Listen Together', icon: Music },
+              { id: 'listen', label: 'Share Your Screen', icon: MonitorUp },
               { id: 'games', label: 'Games', icon: Gamepad2 },
             ].map((t) => {
               const Icon = t.icon
@@ -2623,7 +2689,7 @@ export default function App() {
                   type="button"
                   className={(togetherState?.tab || 'browse') === t.id ? 'active' : ''}
                   onClick={() => {
-                    if (isHost) socketRef.current?.emit('together-update', { room: roomCode, tab: t.id })
+                    if (isHost || togetherState?.approved) socketRef.current?.emit('together-update', { room: roomCode, tab: t.id })
                     else socketRef.current?.emit('together-request', { room: roomCode, tab: t.id })
                   }}
                 >
